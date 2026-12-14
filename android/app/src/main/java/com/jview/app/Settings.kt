@@ -23,6 +23,10 @@ object Settings {
     fun setLang(c: Context, v: String) = prefs(c).edit().putString("lang", v).apply()
     fun setTheme(c: Context, v: String) = prefs(c).edit().putString("theme", v).apply()
 
+    /** Раскодировать \uXXXX в просмотре объектов и массивов (по умолчанию — да). */
+    fun decodeUnicode(c: Context): Boolean = prefs(c).getBoolean("decode_unicode", true)
+    fun setDecodeUnicode(c: Context, v: Boolean) = prefs(c).edit().putBoolean("decode_unicode", v).apply()
+
     @Suppress("DEPRECATION")
     private fun systemLanguage(): String = Resources.getSystem().configuration.locale?.language ?: "en"
 

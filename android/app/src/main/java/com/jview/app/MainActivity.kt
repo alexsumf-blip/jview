@@ -42,6 +42,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_OPEN = 1
+        private const val REQ_SAVE = 2
         private const val MAX_HITS = 1_000_000
         private const val VALUE_MAX = 256 * 1024
         private const val COPY_MAX = 512 * 1024
@@ -224,6 +225,7 @@ class MainActivity : Activity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.main, menu)
+        menu.findItem(R.id.action_decode_unicode)?.isChecked = Settings.decodeUnicode(this)
         return true
     }
 
@@ -233,6 +235,9 @@ class MainActivity : Activity() {
             R.id.action_open -> pickFile()
             R.id.action_recent -> showRecentDialog()
             R.id.action_encoding -> chooseEncoding()
+            R.id.action_save -> chooseSave(null)
+            R.id.action_save_node -> S.selected?.let { chooseSave(it.node) } ?: toast(getString(R.string.select_node_first))
+            R.id.action_stats -> showStats()
             R.id.action_bookmark -> toggleBookmark()
             R.id.action_bookmarks -> showBookmarks()
             R.id.action_back -> goHistory(-1)
@@ -242,6 +247,11 @@ class MainActivity : Activity() {
             R.id.action_goto_error -> gotoError()
             R.id.action_language -> chooseLanguage()
             R.id.action_theme -> chooseTheme()
+            R.id.action_decode_unicode -> {
+                val on = !Settings.decodeUnicode(this)
+                Settings.setDecodeUnicode(this, on)
+                item.isChecked = on
+            }
             R.id.action_about -> about()
             else -> return super.onOptionsItemSelected(item)
         }
@@ -267,6 +277,11 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SAVE) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) saveTo(uri)
+            return
+        }
         if (requestCode == REQ_OPEN && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             try {
@@ -539,7 +554,7 @@ class MainActivity : Activity() {
         if (S.handle == 0L) return
         val h = S.handle
         val path = Native.path(h, it.node)
-        val text = Native.value(h, it.node, VALUE_MAX)
+        val text = Native.value(h, it.node, VALUE_MAX, Settings.decodeUnicode(this))
         val pad = (12 * resources.displayMetrics.density).toInt()
         val tv = TextView(this).apply {
             this.text = text
@@ -567,6 +582,155 @@ class MainActivity : Activity() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("JView", text))
         toast(msg)
+    }
+
+    // ---------------- сохранение в файл ----------------
+
+    /** Выбор вида (с отступами / сжатый / как есть), затем системный диалог «Сохранить». */
+    private fun chooseSave(node: LongArray?) {
+        if (S.handle == 0L) {
+            toast(getString(R.string.open_first))
+            return
+        }
+        if (S.saving) {
+            toast(getString(R.string.save_busy))
+            return
+        }
+        val names = arrayOf(getString(R.string.save_pretty), getString(R.string.save_min), getString(R.string.save_asis))
+        AlertDialog.Builder(this)
+            .setTitle(if (node == null) R.string.save_title else R.string.save_node_title)
+            .setItems(names) { _, mode ->
+                S.saveNode = node
+                S.saveMode = mode
+                val xml = S.format == "XML"
+                val base = if (node == null) S.name else {
+                    val k = Native.key(S.handle, node).ifEmpty { "node" }.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").take(60)
+                    k + if (xml) ".xml" else ".json"
+                }
+                val name = if (node == null) Native.suggestedName(base, mode, xml) else base
+                val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = if (xml) "text/xml" else "application/json"
+                    putExtra(Intent.EXTRA_TITLE, name)
+                }
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(i, REQ_SAVE)
+                } catch (e: Exception) {
+                    toast(getString(R.string.no_file_picker, e.message ?: ""))
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun saveTo(uri: Uri) {
+        val h = S.handle
+        if (h == 0L) return
+        // "wt" — с обрезкой старого содержимого; некоторые провайдеры знают только "w"
+        val pfd = try {
+            contentResolver.openFileDescriptor(uri, "wt")
+        } catch (_: Exception) {
+            null
+        } ?: try {
+            contentResolver.openFileDescriptor(uri, "w")
+        } catch (e: Exception) {
+            toast(getString(R.string.save_failed, e.message ?: ""))
+            null
+        } ?: return
+        val node = S.saveNode
+        val mode = S.saveMode
+        val name = displayName(uri)
+        S.saving = true
+        showProgress(0)
+        status.text = getString(R.string.saving, 0)
+        val fd = pfd.detachFd()
+        S.exec.execute {
+            var err: String? = null
+            try {
+                Native.export(h, node, mode, fd, Progress { _, d, t ->
+                    ui.post { current?.onSaveProgress(d, t) }
+                    true
+                })
+            } catch (e: Throwable) {
+                err = e.message ?: e.toString()
+            }
+            ui.post {
+                S.saving = false
+                current?.onSaveDone(name, err)
+            }
+        }
+    }
+
+    private fun onSaveProgress(done: Long, total: Long) {
+        if (!S.saving) return
+        val pm = if (total > 0) (minOf(done, total) * 1000 / total).toInt() else 0
+        showProgress(pm)
+        status.text = getString(R.string.saving, pm / 10)
+    }
+
+    private fun onSaveDone(name: String, err: String?) {
+        hideProgress()
+        updateStatus()
+        if (err == null) toast(getString(R.string.saved, name))
+        else AlertDialog.Builder(this).setTitle(R.string.save_title).setMessage(getString(R.string.save_failed, err)).setPositiveButton(R.string.ok, null).show()
+    }
+
+    // ---------------- статистика ----------------
+
+    private fun showStats() {
+        if (S.handle == 0L) {
+            toast(getString(R.string.open_first))
+            return
+        }
+        if (S.statsRunning) return
+        S.statsRunning = true
+        val h = S.handle
+        showProgress(0)
+        status.text = getString(R.string.stats_progress, 0)
+        S.exec.execute {
+            var text: String? = null
+            try {
+                text = Native.stats(h, Progress { _, d, t ->
+                    ui.post { current?.onStatsProgress(h, d, t) }
+                    S.handle == h
+                })
+            } catch (_: Throwable) {
+            }
+            ui.post {
+                S.statsRunning = false
+                current?.onStatsDone(h, text)
+            }
+        }
+    }
+
+    private fun onStatsProgress(h: Long, done: Long, total: Long) {
+        if (h != S.handle || !S.statsRunning) return
+        val pm = if (total > 0) (minOf(done, total) * 1000 / total).toInt() else 0
+        showProgress(pm)
+        status.text = getString(R.string.stats_progress, pm / 10)
+    }
+
+    private fun onStatsDone(h: Long, text: String?) {
+        if (!S.searchRunning) hideProgress()
+        updateStatus()
+        if (h != S.handle || text == null) return
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextIsSelectable(true)
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setPadding(pad, pad, pad, pad)
+        }
+        val hs = android.widget.HorizontalScrollView(this).apply { addView(tv) }
+        val sv = ScrollView(this).apply { addView(hs) }
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.stats_title, S.name))
+            .setView(sv)
+            .setPositiveButton(R.string.copy) { _, _ -> copy(text, getString(R.string.copied)) }
+            .setNegativeButton(R.string.close, null)
+            .show()
     }
 
     // ---------------- закладки и история ----------------

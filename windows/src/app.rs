@@ -6,6 +6,7 @@ use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
 use jview_core::encoding::COMMON_LABELS;
+use jview_core::export::{self, ExportMode};
 use jview_core::nav::{self, Bookmarks, History};
 use jview_core::{search, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
 use std::cell::{Cell, RefCell};
@@ -54,7 +55,11 @@ const CMD_FIND: u16 = 1020;
 const CMD_NEXT: u16 = 1021;
 const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
+const CMD_DECODE_UNICODE: u16 = 1024;
 const CMD_ABOUT: u16 = 1030;
+const CMD_SAVE_DOC: u16 = 1040;
+const CMD_SAVE_NODE: u16 = 1041;
+const CMD_STATS: u16 = 1050;
 const CMD_BM_TOGGLE: u16 = 1060;
 const CMD_BACK: u16 = 1061;
 const CMD_FORWARD: u16 = 1062;
@@ -74,6 +79,10 @@ const WM_OPEN_PROGRESS: u32 = WM_APP + 1;
 const WM_OPEN_DONE: u32 = WM_APP + 2;
 const WM_SEARCH_UPDATE: u32 = WM_APP + 3;
 const WM_SEARCH_DONE: u32 = WM_APP + 4;
+const WM_SAVE_PROGRESS: u32 = WM_APP + 5;
+const WM_SAVE_DONE: u32 = WM_APP + 6;
+const WM_STATS_PROGRESS: u32 = WM_APP + 7;
+const WM_STATS_DONE: u32 = WM_APP + 8;
 
 const SPLITTER: i32 = 5;
 const VALUE_MAX_BYTES: usize = 2 << 20;
@@ -187,6 +196,12 @@ struct App {
     br_panel: Cell<HBRUSH>,
     br_hot: Cell<HBRUSH>,
     status_texts: RefCell<Vec<String>>,
+    /// Идёт сохранение в файл; результат фоновой записи.
+    saving: Cell<bool>,
+    save_result: Arc<Mutex<Option<(PathBuf, Result<bool, String>)>>>,
+    /// Статистика: идёт подсчёт; результат (для какого документа, текст отчёта).
+    stats_running: Cell<bool>,
+    stats_result: Arc<Mutex<Option<(usize, Option<String>)>>>,
     /// История переходов по узлам и закладки (все файлы).
     history: RefCell<History>,
     bookmarks: RefCell<Bookmarks>,
@@ -352,6 +367,10 @@ pub fn run() {
             br_panel: Cell::new(std::ptr::null_mut()),
             br_hot: Cell::new(std::ptr::null_mut()),
             status_texts: RefCell::new(vec![String::new(); 5]),
+            saving: Cell::new(false),
+            save_result: Arc::new(Mutex::new(None)),
+            stats_running: Cell::new(false),
+            stats_result: Arc::new(Mutex::new(None)),
             history: RefCell::new(History::new()),
             bookmarks: RefCell::new(load_bookmarks()),
             menu_marks: Cell::new(std::ptr::null_mut()),
@@ -398,6 +417,9 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F3, cmd: CMD_PREV },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'C' as u16, cmd: CMD_COPY_VALUE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'C' as u16, cmd: CMD_COPY_PATH },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'S' as u16, cmd: CMD_SAVE_DOC },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'S' as u16, cmd: CMD_SAVE_NODE },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'I' as u16, cmd: CMD_STATS },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'D' as u16, cmd: CMD_BM_TOGGLE },
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_LEFT, cmd: CMD_BACK },
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_RIGHT, cmd: CMD_FORWARD },
@@ -653,6 +675,8 @@ struct Settings {
     /// None — как в системе.
     lang: Option<Lang>,
     theme: ThemeChoice,
+    /// Раскодировать \uXXXX в просмотре объектов и массивов.
+    decode_unicode: bool,
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -660,13 +684,14 @@ fn settings_file() -> Option<PathBuf> {
 }
 
 fn load_settings() -> Settings {
-    let mut st = Settings { lang: None, theme: ThemeChoice::Auto };
+    let mut st = Settings { lang: None, theme: ThemeChoice::Auto, decode_unicode: true };
     if let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) {
         for line in text.lines() {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
                 Some(("lang", v)) => st.lang = Lang::from_code(v),
                 Some(("theme", "light")) => st.theme = ThemeChoice::Light,
                 Some(("theme", "dark")) => st.theme = ThemeChoice::Dark,
+                Some(("decode_unicode", v)) => st.decode_unicode = v != "0",
                 _ => {}
             }
         }
@@ -683,7 +708,8 @@ fn save_settings(st: &Settings) {
             ThemeChoice::Dark => "dark",
         };
         let lang = st.lang.map_or("auto", |l| l.code());
-        let _ = std::fs::write(f, format!("lang={lang}\ntheme={theme}\n"));
+        let du = if st.decode_unicode { 1 } else { 0 };
+        let _ = std::fs::write(f, format!("lang={lang}\ntheme={theme}\ndecode_unicode={du}\n"));
     }
 }
 
@@ -825,6 +851,9 @@ unsafe fn build_menu(a: &App) {
         popup(file, enc, &tr!("&Кодування", "&Кодировка", "&Encoding"));
         a.menu_enc.set(enc);
         sep(file);
+        add(file, CMD_SAVE_DOC, &tr!("&Зберегти як (форматування / стиснення)…\tCtrl+S", "&Сохранить как (форматирование / сжатие)…\tCtrl+S", "&Save as (pretty / minified)…\tCtrl+S"));
+        add(file, CMD_SAVE_NODE, &tr!("Зберегти &вибраний вузол…\tCtrl+Shift+S", "Сохранить &выбранный узел…\tCtrl+Shift+S", "Save selected &node…\tCtrl+Shift+S"));
+        sep(file);
         let assoc = CreatePopupMenu();
         for (i, ext) in crate::assoc::EXTENSIONS.iter().enumerate() {
             add(assoc, CMD_ASSOC_BASE + i as u16, ext);
@@ -857,6 +886,9 @@ unsafe fn build_menu(a: &App) {
 
         let view = CreatePopupMenu();
         add(view, CMD_WRAP, &tr!("&Перенесення рядків у значенні", "&Перенос строк в значении", "&Wrap lines in value"));
+        add(view, CMD_DECODE_UNICODE, &tr!("&Розкодовувати \\uXXXX у значенні", "&Раскодировать \\uXXXX в значении", "&Decode \\uXXXX in value"));
+        sep(view);
+        add(view, CMD_STATS, &tr!("&Статистика файлу\tCtrl+I", "&Статистика файла\tCtrl+I", "File &statistics\tCtrl+I"));
         sep(view);
         let lang = CreatePopupMenu();
         add(lang, CMD_LANG_AUTO, &tr!("Як у системі", "Как в системе", "System default"));
@@ -927,6 +959,7 @@ unsafe fn update_enc_menu(a: &App) {
             CheckMenuItem(a.menu_assoc.get(), (CMD_ASSOC_BASE + i as u16) as u32, ck(crate::assoc::is_registered(ext)));
         }
         let st = a.settings.borrow();
+        CheckMenuItem(a.menu_view.get(), CMD_DECODE_UNICODE as u32, ck(st.decode_unicode));
         CheckMenuItem(a.menu_lang.get(), CMD_LANG_AUTO as u32, ck(st.lang.is_none()));
         for (i, l) in Lang::ALL.iter().enumerate() {
             CheckMenuItem(a.menu_lang.get(), (CMD_LANG_BASE + i as u16) as u32, ck(st.lang == Some(*l)));
@@ -1293,7 +1326,8 @@ unsafe fn on_selchanged(a: &App) {
         let Some(doc) = a.doc() else { return };
         let Some(n) = selected_node(a) else { return };
         let v = doc.view();
-        let text = crlf(&outline::value_text(&v, &n, VALUE_MAX_BYTES));
+        let decode = a.settings.borrow().decode_unicode;
+        let text = crlf(&outline::value_text_ex(&v, &n, VALUE_MAX_BYTES, decode));
         set_text(a.value.get(), &text);
         a.set_status(0, &outline::node_path(&v, &n));
         a.set_status(1, &outline::describe(&v, &n));
@@ -1415,6 +1449,7 @@ unsafe fn tree_context_menu(a: &App) {
             (CMD_COPY_VALUE, tr!("Копіювати значення", "Копировать значение", "Copy value")),
             (CMD_COPY_PATH, tr!("Копіювати шлях", "Копировать путь", "Copy path")),
             (CMD_COPY_KEY, tr!("Копіювати ключ", "Копировать ключ", "Copy key")),
+            (CMD_SAVE_NODE, tr!("Зберегти вузол у файл…", "Сохранить узел в файл…", "Save node to file…")),
             (CMD_BM_TOGGLE, tr!("Закладка (додати / прибрати)", "Закладка (добавить / убрать)", "Bookmark (add / remove)")),
         ] {
             let w = wide(&t);
@@ -1423,6 +1458,203 @@ unsafe fn tree_context_menu(a: &App) {
         TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, a.hwnd.get(), std::ptr::null());
         DestroyMenu(m);
     }
+}
+
+// ---------- сохранение в файл ----------
+/// Диалог «Сохранить как»: путь и режим (по выбранному типу файла).
+unsafe fn choose_save_file(a: &App, suggested: &str, xml: bool) -> Option<(PathBuf, ExportMode)> {
+    unsafe {
+        let mut buf = vec![0u16; 32768];
+        for (i, c) in suggested.encode_utf16().take(buf.len() - 1).enumerate() {
+            buf[i] = c;
+        }
+        let ext = if xml { "*.xml" } else { "*.json;*.jsonl;*.ndjson;*.geojson" };
+        let filter: Vec<u16> = tr!(
+            "З відступами\0{ext}\0Стиснутий (без пробілів)\0{ext}\0Як у файлі\0{ext}\0\0",
+            "С отступами\0{ext}\0Сжатый (без пробелов)\0{ext}\0Как в файле\0{ext}\0\0",
+            "Pretty (indented)\0{ext}\0Minified\0{ext}\0As in the file\0{ext}\0\0"
+        )
+        .encode_utf16()
+        .collect();
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = a.hwnd.get();
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR;
+        if GetSaveFileNameW(&mut ofn) == 0 {
+            return None;
+        }
+        let mode = match ofn.nFilterIndex {
+            2 => ExportMode::Minify,
+            3 => ExportMode::AsIs,
+            _ => ExportMode::Pretty,
+        };
+        Some((PathBuf::from(from_wide(&buf)), mode))
+    }
+}
+
+/// Один и тот же файл? (сравнение полных путей без учёта регистра)
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase(),
+        _ => false,
+    }
+}
+
+/// Сохранить весь документ (`node = false`) или выбранный узел.
+unsafe fn save_cmd(a: &App, node: bool) {
+    unsafe {
+        let Some(doc) = a.doc() else {
+            message(a, &tr!("Спочатку відкрийте файл.", "Сначала откройте файл.", "Open a file first."), MB_ICONINFORMATION);
+            return;
+        };
+        if a.saving.get() {
+            message(a, &tr!("Зачекайте: попереднє збереження ще триває.", "Подождите: предыдущее сохранение ещё идёт.", "Please wait: the previous save is still running."), MB_ICONINFORMATION);
+            return;
+        }
+        let sel = if node {
+            match selected_node(a) {
+                Some(n) => Some(n),
+                None => {
+                    message(a, &tr!("Виберіть вузол у дереві.", "Выберите узел в дереве.", "Select a node in the tree."), MB_ICONINFORMATION);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let src_name = doc.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "data.json".into());
+        let suggested = match &sel {
+            Some(n) => {
+                let v = doc.view();
+                let key = outline::key_text(&v, n).filter(|k| !k.is_empty()).unwrap_or_else(|| "node".into());
+                let key: String = key.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).take(60).collect();
+                format!("{key}{}", if doc.index.xml { ".xml" } else { ".json" })
+            }
+            None => export::suggested_name(&src_name, ExportMode::Pretty, doc.index.xml),
+        };
+        let Some((out, mode)) = choose_save_file(a, &suggested, doc.index.xml) else { return };
+        if same_file(&out, &doc.path) {
+            message(
+                a,
+                &tr!(
+                    "Не можна зберегти у файл, який зараз відкритий. Виберіть інше ім'я.",
+                    "Нельзя сохранить в файл, который сейчас открыт. Выберите другое имя.",
+                    "Cannot save into the file that is open now. Choose another name."
+                ),
+                MB_ICONWARNING,
+            );
+            return;
+        }
+        a.saving.set(true);
+        a.set_status(2, &tr!("Збереження…", "Сохранение…", "Saving…"));
+        let slot = a.save_result.clone();
+        let hwnd = a.hwnd.get() as isize;
+        std::thread::spawn(move || {
+            let r = write_export(&doc, sel.as_ref(), mode, &out, hwnd);
+            *slot.lock().unwrap() = Some((out, r));
+            PostMessageW(hwnd as HWND, WM_SAVE_DONE, 0, 0);
+        });
+    }
+}
+
+/// Пишет во временный файл рядом и переименовывает: при ошибке старый файл не портится.
+fn write_export(doc: &Document, node: Option<&Node>, mode: ExportMode, out: &Path, hwnd: isize) -> Result<bool, String> {
+    let mut tmp_name = out.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".jview-tmp");
+    let tmp = out.with_file_name(tmp_name);
+    let r = (|| -> std::io::Result<bool> {
+        let f = std::fs::File::create(&tmp)?;
+        let mut w = std::io::BufWriter::with_capacity(4 << 20, f);
+        let v = doc.view();
+        let mut last = u64::MAX;
+        let mut progress = |d: u64, t: u64| {
+            let pm = if t > 0 { d.min(t) * 1000 / t } else { 0 };
+            if pm / 5 != last / 5 {
+                last = pm;
+                unsafe { PostMessageW(hwnd as HWND, WM_SAVE_PROGRESS, pm as usize, 0) };
+            }
+            true
+        };
+        let done = match node {
+            Some(n) => export::export_node(&v, n, mode, &mut w, &mut progress)?,
+            None => export::export_document(&v, mode, &mut w, &mut progress)?,
+        };
+        std::io::Write::flush(&mut w)?;
+        drop(w);
+        if done {
+            std::fs::rename(&tmp, out)?;
+        }
+        Ok(done)
+    })();
+    if !matches!(r, Ok(true)) {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r.map_err(|e| e.to_string())
+}
+
+fn on_save_done(a: &App) {
+    a.saving.set(false);
+    let Some((out, r)) = a.save_result.lock().unwrap().take() else { return };
+    let shown = out.display();
+    match r {
+        Ok(true) => {
+            let size = std::fs::metadata(&out).map(|m| human_size(m.len())).unwrap_or_default();
+            a.set_status(2, &tr!("Збережено: {shown} ({size})", "Сохранено: {shown} ({size})", "Saved: {shown} ({size})"));
+        }
+        Ok(false) => a.set_status(2, &tr!("Збереження скасовано", "Сохранение отменено", "Save cancelled")),
+        Err(e) => {
+            a.set_status(2, &tr!("Не вдалося зберегти", "Не удалось сохранить", "Could not save"));
+            message(a, &tr!("Не вдалося зберегти файл:\n{shown}\n\n{e}", "Не удалось сохранить файл:\n{shown}\n\n{e}", "Could not save the file:\n{shown}\n\n{e}"), MB_ICONERROR);
+        }
+    }
+}
+
+// ---------- статистика ----------
+fn start_stats(a: &App) {
+    let Some(doc) = a.doc() else {
+        message(a, &tr!("Спочатку відкрийте файл.", "Сначала откройте файл.", "Open a file first."), MB_ICONINFORMATION);
+        return;
+    };
+    if a.stats_running.get() {
+        return;
+    }
+    a.stats_running.set(true);
+    a.set_status(2, &tr!("Статистика…", "Статистика…", "Statistics…"));
+    let slot = a.stats_result.clone();
+    let hwnd = a.hwnd.get() as isize;
+    let id = Arc::as_ptr(&doc) as usize;
+    std::thread::spawn(move || {
+        let mut last = u64::MAX;
+        let st = jview_core::stats::compute(&doc.view(), &mut |d, t| {
+            let pm = if t > 0 { d.min(t) * 1000 / t } else { 0 };
+            if pm / 10 != last / 10 {
+                last = pm;
+                unsafe { PostMessageW(hwnd as HWND, WM_STATS_PROGRESS, pm as usize, 0) };
+            }
+            true
+        });
+        *slot.lock().unwrap() = Some((id, st.map(|s| jview_core::stats::report(&s))));
+        unsafe { PostMessageW(hwnd as HWND, WM_STATS_DONE, 0, 0) };
+    });
+}
+
+/// Отчёт — в панель значения (его можно выделить и скопировать).
+fn on_stats_done(a: &App) {
+    a.stats_running.set(false);
+    let Some((id, text)) = a.stats_result.lock().unwrap().take() else { return };
+    let Some(doc) = a.doc() else { return };
+    if Arc::as_ptr(&doc) as usize != id {
+        return; // за это время открыли другой файл
+    }
+    let Some(text) = text else { return };
+    let name = doc.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let head = tr!("Статистика: {name}", "Статистика: {name}", "Statistics: {name}");
+    unsafe { set_text(a.value.get(), &crlf(&format!("{head}\n\n{text}"))) };
+    a.set_status(2, &tr!("Статистику показано праворуч", "Статистика показана справа", "Statistics shown on the right"));
 }
 
 // ---------- закладки и история ----------
@@ -1886,10 +2118,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         DestroyWindow(hwnd);
                     }
                     CMD_COPY_VALUE | CMD_COPY_PATH | CMD_COPY_KEY => copy_cmd(&a, id),
+                    CMD_SAVE_DOC => save_cmd(&a, false),
+                    CMD_SAVE_NODE => save_cmd(&a, true),
                     CMD_FIND => {
                         SetFocus(a.search.get());
                         send(a.search.get(), EM_SETSEL, 0, -1);
                     }
+                    CMD_STATS => start_stats(&a),
                     CMD_BM_TOGGLE => toggle_bookmark(&a),
                     CMD_BACK => go_history(&a, false),
                     CMD_FORWARD => go_history(&a, true),
@@ -1906,6 +2141,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                             None => message(&a, &tr!("У файлі немає помилок.", "В файле нет ошибок.", "The file has no errors."), MB_ICONINFORMATION),
                         }
+                    }
+                    CMD_DECODE_UNICODE => {
+                        let on = !a.settings.borrow().decode_unicode;
+                        a.settings.borrow_mut().decode_unicode = on;
+                        save_settings(&a.settings.borrow());
+                        update_enc_menu(&a);
+                        on_selchanged(&a);
                     }
                     CMD_WRAP => {
                         a.wrap.set(!a.wrap.get());
@@ -2019,6 +2261,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_OPEN_DONE => {
                 on_open_done(&a);
+                0
+            }
+            WM_SAVE_PROGRESS => {
+                let pct = wp / 10;
+                a.set_status(2, &tr!("Збереження… {pct}%", "Сохранение… {pct}%", "Saving… {pct}%"));
+                0
+            }
+            WM_SAVE_DONE => {
+                on_save_done(&a);
+                0
+            }
+            WM_STATS_PROGRESS => {
+                let pct = wp / 10;
+                a.set_status(2, &tr!("Статистика… {pct}%", "Статистика… {pct}%", "Statistics… {pct}%"));
+                0
+            }
+            WM_STATS_DONE => {
+                on_stats_done(&a);
                 0
             }
             WM_SEARCH_UPDATE | WM_SEARCH_DONE => {

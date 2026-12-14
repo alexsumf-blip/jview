@@ -1,6 +1,7 @@
 //! jview-core — ядро просмотрщика JSON (позже и XML) для огромных файлов.
 
 pub mod encoding;
+pub mod export;
 pub mod format;
 pub mod i18n;
 pub mod index;
@@ -8,6 +9,7 @@ pub mod nav;
 pub mod node;
 pub mod outline;
 pub mod search;
+pub mod stats;
 pub mod xml;
 
 use encoding::{DetectSource, Detected, TextEncoding};
