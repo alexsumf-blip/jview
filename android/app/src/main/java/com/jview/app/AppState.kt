@@ -36,6 +36,7 @@ object AppState {
 
     var size = 0L
     var encodingName = ""
+    var format = "JSON"
     var multi = false
     var error: String? = null
     var errorOffset = -1L

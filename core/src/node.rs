@@ -11,6 +11,13 @@ pub enum ValueKind {
     Bool,
     Null,
     Invalid,
+    // XML
+    Element,
+    Attribute,
+    Text,
+    Comment,
+    CData,
+    Pi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +96,9 @@ impl<'a> View<'a> {
 
     /// Конец значения, начинающегося в `pos`.
     pub fn skip_value(&self, pos: u64) -> u64 {
+        if self.idx.xml {
+            return crate::xml::skip_element(self, pos as usize) as u64;
+        }
         let lim = self.limit();
         let d = self.data;
         let p = pos as usize;
@@ -140,6 +150,9 @@ impl<'a> View<'a> {
 
     /// Информация о контейнере, который начинается в `pos` (там должна быть '{' или '[').
     pub fn container(&self, pos: u64) -> ContainerInfo {
+        if self.idx.xml {
+            return crate::xml::container(self, pos);
+        }
         if let Some(c) = self.idx.big_at(pos) {
             return ContainerInfo { start: c.start, end: c.end, kind: c.kind, child_count: c.child_count, truncated: c.truncated };
         }
@@ -185,12 +198,18 @@ impl<'a> View<'a> {
 
     /// Дети с номерами [from, from+max).
     pub fn children(&self, c: &ContainerInfo, from: u64, max: usize) -> Vec<Child> {
+        if self.idx.xml {
+            return crate::xml::children(self, c, from, max);
+        }
         let (pos, idx) = self.start_for_index(c, from);
         self.iter_from(c, pos, idx).skip_while(|ch| ch.index < from).take(max).collect()
     }
 
     /// Путь до узла, содержащего смещение `off`.
     pub fn locate(&self, off: u64) -> Location {
+        if self.idx.xml {
+            return crate::xml::locate(self, off);
+        }
         let mut path = Vec::new();
         let mut cur = self.root();
         loop {
@@ -253,6 +272,10 @@ impl<'a> View<'a> {
 
     /// Короткое представление значения для строки дерева.
     pub fn preview(&self, ch: &Child, max_chars: usize) -> String {
+        if self.idx.xml {
+            let s = crate::xml::label(self, ch);
+            return if s.chars().count() > max_chars { s.chars().take(max_chars).collect::<String>() + "…" } else { s };
+        }
         match ch.kind {
             ValueKind::String => {
                 let (s, cut) = self.string_value(ch.value, max_chars);
@@ -275,11 +298,17 @@ impl<'a> View<'a> {
     }
 
     pub fn key_text(&self, ch: &Child) -> Option<String> {
+        if self.idx.xml {
+            return ch.key.map(|_| crate::xml::name_text(self, ch));
+        }
         ch.key.map(|k| self.string_value(k, 1000).0)
     }
 
     /// "$.users[48211].name"
     pub fn path_string(&self, path: &[Child]) -> String {
+        if self.idx.xml {
+            return crate::xml::path_string(self, path);
+        }
         let mut s = String::from("$");
         let multi = self.idx.root.child_count > 1;
         for (i, ch) in path.iter().enumerate() {

@@ -32,7 +32,8 @@ pub fn range_children(v: &View, c: &ContainerInfo, from: u64, to: u64) -> Vec<No
     let in_array = match c.kind {
         CKind::Object => false,
         CKind::Array => true,
-        CKind::Document => c.child_count > 1,
+        CKind::Document => c.child_count > 1 && !v.idx.xml,
+        CKind::Element => false,
     };
     if n <= GROUP {
         return v.children(c, from, n as usize).into_iter().map(|child| Node::Value { child, in_array }).collect();
@@ -54,8 +55,28 @@ pub fn top_level(v: &View) -> Vec<Node> {
     range_children(v, &r, 0, r.child_count)
 }
 
+/// Какой узел верхнего уровня раскрыть сразу после открытия:
+/// единственное значение JSON или корневой элемент XML (комментарии рядом не мешают).
+pub fn main_root(v: &View, top: &[Node]) -> Option<usize> {
+    if top.len() == 1 {
+        return Some(0);
+    }
+    if v.idx.xml {
+        let els: Vec<usize> = top
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| matches!(n, Node::Value { child, .. } if child.kind == ValueKind::Element))
+            .map(|(i, _)| i)
+            .collect();
+        if els.len() == 1 {
+            return Some(els[0]);
+        }
+    }
+    None
+}
+
 pub fn is_container(k: ValueKind) -> bool {
-    matches!(k, ValueKind::Object | ValueKind::Array)
+    matches!(k, ValueKind::Object | ValueKind::Array | ValueKind::Element)
 }
 
 /// Есть ли у узла дети (для значка «+»).
@@ -82,6 +103,7 @@ pub fn expand(v: &View, n: &Node) -> Vec<Node> {
 pub fn label(v: &View, n: &Node) -> String {
     match n {
         Node::Group { from, to, .. } => format!("[{} … {}]", from, to - 1),
+        Node::Value { child, .. } if v.idx.xml => crate::xml::label(v, child),
         Node::Value { child, in_array } => {
             let preview = v.preview(child, 120);
             match v.key_text(child) {
@@ -151,6 +173,27 @@ pub fn value_text(v: &View, n: &Node, max_bytes: usize) -> String {
             let (last, n) = (to - 1, to - from);
             tr!("Елементи з {from} по {last} ({n} шт.)", "Элементы с {from} по {last} ({n} шт.)", "Items {from} to {last} ({n} total)")
         }
+        Node::Value { child, .. } if v.idx.xml => match child.kind {
+            ValueKind::Element => {
+                let raw = v.raw(child.value);
+                let mut out = Vec::new();
+                let cut = crate::xml::pretty(raw, "  ", max_bytes, &mut out);
+                let mut s = String::from_utf8_lossy(&out).into_owned();
+                if cut {
+                    let (shown, total) = (human_size(out.len() as u64), human_size(raw.len() as u64));
+                    s.push_str(&tr!(
+                        "\n\n…(показано {shown} з {total}; виберіть вкладений вузол)",
+                        "\n\n…(показано {shown} из {total}; выберите вложенный узел)",
+                        "\n\n…(showing {shown} of {total}; select a nested node)"
+                    ));
+                }
+                s
+            }
+            _ => {
+                let (s, cut) = crate::xml::node_text(v, child, max_bytes);
+                if cut { s + &tr!("\n…(обрізано)", "\n…(обрезано)", "\n…(truncated)") } else { s }
+            }
+        },
         Node::Value { child, .. } => match child.kind {
             ValueKind::String => {
                 let (s, cut) = v.string_value(child.value, max_bytes);
@@ -185,6 +228,12 @@ pub fn copy_text(v: &View, n: &Node, max_bytes: usize) -> Option<String> {
             if child.value.len() as usize > max_bytes {
                 return None;
             }
+            if v.idx.xml {
+                return Some(match child.kind {
+                    ValueKind::Element => String::from_utf8_lossy(v.raw(child.value)).into_owned(),
+                    _ => crate::xml::node_text(v, child, usize::MAX).0,
+                });
+            }
             Some(match child.kind {
                 ValueKind::String => v.string_value(child.value, usize::MAX).0,
                 _ => String::from_utf8_lossy(v.raw(child.value)).into_owned(),
@@ -200,6 +249,7 @@ pub fn describe(v: &View, n: &Node) -> String {
             let n = to - from;
             tr!("діапазон, {n} ел.", "диапазон, {n} эл.", "range, {n} items")
         }
+        Node::Value { child, .. } if v.idx.xml => crate::xml::describe(v, child, human_size(child.value.len())),
         Node::Value { child, .. } => {
             let size = human_size(child.value.len());
             match child.kind {
@@ -216,6 +266,7 @@ pub fn describe(v: &View, n: &Node) -> String {
                 ValueKind::Bool => tr!("логічне", "логическое", "boolean"),
                 ValueKind::Null => "null".into(),
                 ValueKind::Invalid => tr!("помилка", "ошибка", "error"),
+                _ => String::new(),
             }
         }
     }
@@ -235,6 +286,7 @@ pub fn node_path(v: &View, n: &Node) -> String {
 /// Ключ (для детей объекта) или номер.
 pub fn key_text(v: &View, n: &Node) -> Option<String> {
     match n {
+        Node::Value { child, .. } if v.idx.xml => Some(v.key_text(child).unwrap_or_default()),
         Node::Value { child, .. } => Some(v.key_text(child).unwrap_or_else(|| child.index.to_string())),
         Node::Group { .. } => None,
     }

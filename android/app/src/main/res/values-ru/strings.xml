@@ -37,9 +37,9 @@
     <string name="cannot_open_title">Не удалось открыть</string>
     <string name="cannot_open_status">Не удалось открыть %1$s</string>
     <string name="file_empty">Файл пустой — в нём нет данных.</string>
-    <string name="no_values">В файле не найдено ни одного значения JSON.</string>
+    <string name="no_values">В файле не найдено данных JSON или XML.</string>
     <string name="file_damaged">Файл повреждён: %1$s. Показано до места ошибки.</string>
-    <string name="open_json_hint">Откройте JSON-файл</string>
+    <string name="open_json_hint">Откройте файл JSON или XML</string>
     <string name="lines_count"> · %1$d строк</string>
     <string name="no_errors">В файле нет ошибок</string>
     <string name="error_in_file">Ошибка в файле</string>
@@ -61,7 +61,7 @@
     <string name="auto_detect">Автоопределение</string>
     <string name="cancel">Отмена</string>
     <string name="no_recent">Недавних файлов нет</string>
-    <string name="about_text">Просмотрщик огромных JSON-файлов.\n\n• Нажатие на узел — раскрыть/свернуть, на значение — показать целиком.\n• Долгое нажатие — значение, копирование, путь.\n• Поиск: кнопка «Поиск» вверху.\n• Файлы можно открывать из файлового менеджера («Открыть с помощью») и через «Поделиться».\n\nВерсия приложения: %1$s\nВерсия ядра: %2$s\n\nhttps://github.com/alexsumf-blip/jview</string>
+    <string name="about_text">Просмотрщик огромных файлов JSON и XML.\n\n• Нажатие на узел — раскрыть/свернуть, на значение — показать целиком.\n• Долгое нажатие — значение, копирование, путь.\n• Поиск: кнопка «Поиск» вверху.\n• Файлы можно открывать из файлового менеджера («Открыть с помощью») и через «Поделиться».\n\nВерсия приложения: %1$s\nВерсия ядра: %2$s\n\nhttps://github.com/alexsumf-blip/jview</string>
     <string name="diag_title">Диагностика последнего открытия:</string>
     <string name="copied">Скопировано</string>
     <string name="ok">OK</string>

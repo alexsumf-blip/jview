@@ -7,6 +7,7 @@ pub mod index;
 pub mod node;
 pub mod outline;
 pub mod search;
+pub mod xml;
 
 use encoding::{DetectSource, Detected, TextEncoding};
 use memmap2::Mmap;
@@ -55,7 +56,6 @@ pub struct OpenOptions {
 pub enum OpenError {
     Io(std::io::Error),
     UnknownEncoding(String),
-    XmlNotYetSupported,
     /// Не обычный файл (канал/поток): размер неизвестен, отобразить в память нельзя.
     NotAFile,
     Cancelled,
@@ -66,7 +66,6 @@ impl std::fmt::Display for OpenError {
         match self {
             OpenError::Io(e) => f.write_str(&crate::tr!("помилка читання файлу: {e}", "ошибка чтения файла: {e}", "file read error: {e}")),
             OpenError::UnknownEncoding(s) => f.write_str(&crate::tr!("невідоме кодування: {s}", "неизвестная кодировка: {s}", "unknown encoding: {s}")),
-            OpenError::XmlNotYetSupported => f.write_str(&crate::tr!("XML поки не підтримується", "XML пока не поддерживается", "XML is not supported yet")),
             OpenError::NotAFile => f.write_str(&crate::tr!(
                 "це потік даних, а не файл — спочатку збережіть його у файл",
                 "это поток данных, а не файл — сначала сохраните его в файл",
@@ -83,6 +82,16 @@ impl From<std::io::Error> for OpenError {
     fn from(e: std::io::Error) -> Self {
         OpenError::Io(e)
     }
+}
+
+/// XML, если первый непробельный символ — '<'.
+pub fn looks_like_xml(data: &[u8]) -> bool {
+    data.iter().take(1 << 16).find(|b| !index::is_ws(**b)) == Some(&b'<')
+}
+
+/// Индекс JSON или XML — по содержимому.
+pub fn build_index(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<Index, index::Cancelled> {
+    if looks_like_xml(data) { xml::build(data, progress) } else { index::build(data, progress) }
 }
 
 enum Storage {
@@ -167,24 +176,21 @@ impl Document {
                 let stop = AtomicBool::new(false);
                 let (bad, idx) = std::thread::scope(|s| {
                     let h = s.spawn(|| encoding::first_invalid_utf8(bytes, &mut |_, _| !stop.load(Ordering::Relaxed)));
-                    let idx = if bytes.first() == Some(&b'<') || bytes.iter().take(64).find(|b| !index::is_ws(**b)) == Some(&b'<') {
-                        None // похоже на XML — индекс JSON не нужен
-                    } else {
-                        let r = index::build(bytes, &mut |d, t| progress(Phase::Indexing, d, t));
-                        if r.is_err() {
-                            stop.store(true, Ordering::Relaxed);
-                        }
-                        Some(r)
-                    };
+                    let r = build_index(bytes, &mut |d, t| progress(Phase::Indexing, d, t));
+                    if r.is_err() {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    let idx = Some(r);
                     (h.join().unwrap(), idx)
                 });
                 match (bad, idx) {
                     (_, Some(Err(_))) => return Err(OpenError::Cancelled),
                     (None, Some(Ok(index))) => {
                         let encoding = Detected { encoding: TextEncoding::Utf8, bom_len: 0, source: DetectSource::ValidUtf8 };
-                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format: Format::Json, index });
+                        let format = if index.xml { Format::Xml } else { Format::Json };
+                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index });
                     }
-                    (None, None) => return Err(OpenError::XmlNotYetSupported),
+                    (None, None) => unreachable!(),
                     (Some(b), _) => encoding::guess_legacy(bytes, b),
                 }
             }
@@ -212,12 +218,9 @@ impl Document {
         };
 
         let data = &storage.bytes()[base..];
-        let first = data.iter().find(|b| !index::is_ws(**b)).copied();
-        if first == Some(b'<') {
-            return Err(OpenError::XmlNotYetSupported);
-        }
-        let index = index::build(data, &mut |d, t| progress(Phase::Indexing, d, t)).map_err(|_| OpenError::Cancelled)?;
-        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format: Format::Json, index })
+        let index = build_index(data, &mut |d, t| progress(Phase::Indexing, d, t)).map_err(|_| OpenError::Cancelled)?;
+        let format = if index.xml { Format::Xml } else { Format::Json };
+        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index })
     }
 
     /// Текст документа в UTF-8 (без BOM).
@@ -231,6 +234,6 @@ impl Document {
 
     /// true, если в файле несколько значений верхнего уровня (NDJSON / JSON Lines).
     pub fn is_multi_root(&self) -> bool {
-        self.index.root.child_count > 1
+        !self.index.xml && self.index.root.child_count > 1
     }
 }

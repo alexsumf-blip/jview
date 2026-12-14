@@ -15,7 +15,7 @@ pub const BIG: u64 = 4096;
 /// Шаг контрольных точек внутри большого контейнера, в байтах.
 pub const CP_BYTES: u64 = 4096;
 /// Как часто вызывать колбэк прогресса.
-const REPORT_EVERY: usize = 16 << 20;
+pub(crate) const REPORT_EVERY: usize = 16 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -25,6 +25,8 @@ pub enum CKind {
     /// Виртуальный корень: последовательность значений верхнего уровня
     /// (одно значение для обычного JSON, много — для NDJSON / JSON Lines).
     Document = 2,
+    /// Элемент XML: дети — атрибуты, затем содержимое.
+    Element = 3,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +68,8 @@ pub struct Index {
     /// Всё, что после `limit`, не показывается (конец файла или место ошибки).
     pub limit: u64,
     pub max_depth: u32,
+    /// Документ XML (иначе JSON).
+    pub xml: bool,
 }
 
 impl Index {
@@ -97,13 +101,19 @@ enum St {
     DocValue,
 }
 
-struct Frame {
-    start: u64,
-    kind: CKind,
+pub(crate) struct Frame {
+    pub(crate) start: u64,
+    pub(crate) kind: CKind,
     state: St,
-    count: u64,
-    last_cp: u64,
-    cp_base: usize,
+    pub(crate) count: u64,
+    pub(crate) last_cp: u64,
+    pub(crate) cp_base: usize,
+}
+
+impl Frame {
+    pub(crate) fn new(start: u64, kind: CKind, count: u64, cp_base: usize) -> Frame {
+        Frame { start, kind, state: St::DocValue, count, last_cp: start, cp_base }
+    }
 }
 
 #[inline(always)]
@@ -142,12 +152,12 @@ fn after_state(kind: CKind) -> St {
     match kind {
         CKind::Object => St::ObjAfter,
         CKind::Array => St::ArrAfter,
-        CKind::Document => St::DocValue,
+        CKind::Document | CKind::Element => St::DocValue,
     }
 }
 
 #[inline(always)]
-fn begin_child(f: &mut Frame, off: u64, cps: &mut Vec<Checkpoint>) {
+pub(crate) fn begin_child(f: &mut Frame, off: u64, cps: &mut Vec<Checkpoint>) {
     if off - f.last_cp >= CP_BYTES {
         cps.push(Checkpoint { index: f.count, offset: off });
         f.last_cp = off;
@@ -155,12 +165,12 @@ fn begin_child(f: &mut Frame, off: u64, cps: &mut Vec<Checkpoint>) {
     f.count += 1;
 }
 
-struct Out {
-    containers: Vec<BigContainer>,
-    checkpoints: Vec<Checkpoint>,
+pub(crate) struct Out {
+    pub(crate) containers: Vec<BigContainer>,
+    pub(crate) checkpoints: Vec<Checkpoint>,
 }
 
-fn finish(f: Frame, end: u64, truncated: bool, cps: &mut Vec<Checkpoint>, out: &mut Out) -> BigContainer {
+pub(crate) fn finish(f: Frame, end: u64, truncated: bool, cps: &mut Vec<Checkpoint>, out: &mut Out) -> BigContainer {
     let seg = &cps[f.cp_base..];
     let c = BigContainer {
         start: f.start,
@@ -176,7 +186,7 @@ fn finish(f: Frame, end: u64, truncated: bool, cps: &mut Vec<Checkpoint>, out: &
     c
 }
 
-fn close_frame(f: Frame, end: u64, truncated: bool, cps: &mut Vec<Checkpoint>, out: &mut Out) {
+pub(crate) fn close_frame(f: Frame, end: u64, truncated: bool, cps: &mut Vec<Checkpoint>, out: &mut Out) {
     if end - f.start >= BIG {
         let c = finish(f, end, truncated, cps, out);
         out.containers.push(c);
@@ -335,5 +345,5 @@ pub fn build(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<
     out.containers.shrink_to_fit();
     out.checkpoints.shrink_to_fit();
     progress(total, total);
-    Ok(Index { containers: out.containers, checkpoints: out.checkpoints, root, error, limit, max_depth })
+    Ok(Index { containers: out.containers, checkpoints: out.checkpoints, root, error, limit, max_depth, xml: false })
 }

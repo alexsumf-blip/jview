@@ -397,6 +397,7 @@ class MainActivity : Activity() {
         val info = JSONObject(Native.info(h))
         S.size = info.optLong("size")
         S.encodingName = info.optString("encoding")
+        S.format = info.optString("format", "JSON")
         S.multi = info.optBoolean("multi")
         S.error = if (info.isNull("error")) null else info.optString("error")
         S.errorOffset = info.optLong("errorOffset", -1)
@@ -408,10 +409,11 @@ class MainActivity : Activity() {
         if (uri != null) addRecent(uri, name)
         val a = current ?: return
         a.hideProgress()
-        if (S.roots.size == 1 && S.roots[0].hasKids) {
-            S.expandAt(0)
+        val main = Native.mainRoot(h)
+        if (main >= 0 && S.roots.getOrNull(main)?.hasKids == true) {
+            S.expandAt(main)
         }
-        if (S.visible.isNotEmpty()) a.select(0)
+        if (S.visible.isNotEmpty()) a.select(maxOf(main, 0))
         if (S.roots.isEmpty()) {
             AlertDialog.Builder(a).setTitle(name)
                 .setMessage(if (S.size == 0L) R.string.file_empty else R.string.no_values)
@@ -464,7 +466,7 @@ class MainActivity : Activity() {
     }
 
     private fun fileSummary(): String {
-        val sb = StringBuilder("${S.name} · ${humanSize(S.size)} · ${S.encodingName}")
+        val sb = StringBuilder("${S.name} · ${humanSize(S.size)} · ${S.format} · ${S.encodingName}")
         if (S.multi) sb.append(getString(R.string.lines_count, S.roots.size))
         return sb.toString()
     }

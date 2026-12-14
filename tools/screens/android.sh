@@ -122,4 +122,12 @@ else
   CHECK_FAIL=1
 fi
 
+# XML: корневой элемент раскрывается сам (комментарий перед ним не мешает)
+printf '<?xml version="1.0"?>\n<!-- c -->\n<catalog version="2"><book id="b1"><title>Кобзар</title></book></catalog>\n' > /tmp/t.xml
+adb push /tmp/t.xml /data/local/tmp/t.xml > /dev/null
+adb shell "cat /data/local/tmp/t.xml | run-as $PKG sh -c 'cat > files/t.xml'"
+set_prefs ru auto
+adb shell am start -W -a android.intent.action.VIEW -t text/xml -n $PKG/.MainActivity -d file:///data/data/$PKG/files/t.xml > /dev/null
+expect_text "XML: корень раскрыт" "@version"
+
 exit $CHECK_FAIL

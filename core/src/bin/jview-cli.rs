@@ -2,7 +2,7 @@
 //!   jview-cli info FILE
 //!   jview-cli ls FILE [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]
 //!   jview-cli find FILE ТЕКСТ [-i] [-r] [-w] [--keys|--values] [--max N]
-//!   jview-cli gen FILE МЕГАБАЙТ [records|tiny|ndjson]
+//!   jview-cli gen FILE МЕГАБАЙТ [records|tiny|ndjson|xml]
 
 use jview_core::*;
 use jview_core::tr;
@@ -50,7 +50,7 @@ fn open(path: &str, enc: Option<String>) -> Document {
 
 fn print_children(v: &View, c: &ContainerInfo, from: u64, n: usize) {
     for ch in v.children(c, from, n) {
-        let key = v.key_text(&ch).map(|k| format!("{k}: ")).unwrap_or_default();
+        let key = if v.idx.xml { String::new() } else { v.key_text(&ch).map(|k| format!("{k}: ")).unwrap_or_default() };
         println!("  [{}] {}{}", ch.index, key, v.preview(&ch, 80));
     }
 }
@@ -87,7 +87,7 @@ fn main() {
                         eprintln!("{}", tr!("немає такого елемента: {i}", "нет такого элемента: {i}", "no such child: {i}"));
                         std::process::exit(1)
                     });
-                    if !matches!(ch.kind, ValueKind::Object | ValueKind::Array) {
+                    if !jview_core::outline::is_container(ch.kind) {
                         let pv = v.preview(&ch, 2000);
                         println!("{}", tr!("значення: {pv}", "значение: {pv}", "value: {pv}"));
                         return;
@@ -152,9 +152,9 @@ fn main() {
             eprintln!(
                 "{}",
                 tr!(
-                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
+                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
                 )
             );
         }
@@ -178,6 +178,26 @@ fn generate(path: &str, mb: u64, kind: &str) {
     let esc = |s: &str| s.encode_utf16().map(|u| format!("\\u{:04x}", u)).collect::<String>();
     let mut i = 0u64;
     match kind {
+        "xml" => {
+            w.write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<catalog version=\"3\">\n").unwrap();
+            while written < target {
+                let name = names[(rnd() % names.len() as u64) as usize];
+                let city = cities[(rnd() % cities.len() as u64) as usize];
+                let tags: String = (0..rnd() % 4).map(|k| format!("<tag>tag{}</tag>", (k * 7 + i) % 50)).collect();
+                let s = format!(
+                    "  <user id=\"{i}\" active=\"{}\">\n    <name>{name}</name>\n    <city>{city}</city>\n    <score>{}.{}</score>\n    <tags>{tags}</tags>\n    <address street=\"вул. Хрещатик, {}\" zip=\"0{}\"/>\n    <note><![CDATA[line1\nline2 <b>&</b>]]></note>\n  </user>\n",
+                    rnd() % 2 == 0,
+                    rnd() % 1000,
+                    rnd() % 100,
+                    rnd() % 200,
+                    rnd() % 10000 + 1000
+                );
+                w.write_all(s.as_bytes()).unwrap();
+                written += s.len() as u64;
+                i += 1;
+            }
+            w.write_all(b"</catalog>\n").unwrap();
+        }
         "tiny" => {
             w.write_all(b"[").unwrap();
             while written < target {

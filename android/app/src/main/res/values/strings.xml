@@ -37,9 +37,9 @@
     <string name="cannot_open_title">Could not open</string>
     <string name="cannot_open_status">Could not open %1$s</string>
     <string name="file_empty">The file is empty — it contains no data.</string>
-    <string name="no_values">No JSON values found in the file.</string>
+    <string name="no_values">No JSON or XML data found in the file.</string>
     <string name="file_damaged">The file is damaged: %1$s. Showing everything up to the error.</string>
-    <string name="open_json_hint">Open a JSON file</string>
+    <string name="open_json_hint">Open a JSON or XML file</string>
     <string name="lines_count"> · %1$d lines</string>
     <string name="no_errors">No errors in the file</string>
     <string name="error_in_file">Error in the file</string>
@@ -61,7 +61,7 @@
     <string name="auto_detect">Auto-detect</string>
     <string name="cancel">Cancel</string>
     <string name="no_recent">No recent files</string>
-    <string name="about_text">Viewer for huge JSON files.\n\n• Tap a node to expand/collapse it, tap a value to see it in full.\n• Long press — value, copy, path.\n• Search: the Search button at the top.\n• Open files from a file manager (Open with) or via Share.\n\nApp version: %1$s\nCore version: %2$s\n\nhttps://github.com/alexsumf-blip/jview</string>
+    <string name="about_text">Viewer for huge JSON and XML files.\n\n• Tap a node to expand/collapse it, tap a value to see it in full.\n• Long press — value, copy, path.\n• Search: the Search button at the top.\n• Open files from a file manager (Open with) or via Share.\n\nApp version: %1$s\nCore version: %2$s\n\nhttps://github.com/alexsumf-blip/jview</string>
     <string name="diag_title">Diagnostics of the last opening:</string>
     <string name="copied">Copied</string>
     <string name="ok">OK</string>

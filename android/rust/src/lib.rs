@@ -40,6 +40,12 @@ fn kind_code(k: ValueKind) -> i64 {
         ValueKind::Bool => 4,
         ValueKind::Null => 5,
         ValueKind::Invalid => 6,
+        ValueKind::Element => 7,
+        ValueKind::Attribute => 8,
+        ValueKind::Text => 9,
+        ValueKind::Comment => 10,
+        ValueKind::CData => 11,
+        ValueKind::Pi => 12,
     }
 }
 
@@ -51,6 +57,12 @@ fn kind_from(c: i64) -> ValueKind {
         3 => ValueKind::Number,
         4 => ValueKind::Bool,
         5 => ValueKind::Null,
+        7 => ValueKind::Element,
+        8 => ValueKind::Attribute,
+        9 => ValueKind::Text,
+        10 => ValueKind::Comment,
+        11 => ValueKind::CData,
+        12 => ValueKind::Pi,
         _ => ValueKind::Invalid,
     }
 }
@@ -224,7 +236,13 @@ pub extern "system" fn Java_com_jview_app_Native_info<'l>(mut env: JNIEnv<'l>, _
     let d = &s.doc;
     let mut out = String::from("{\"encoding\":");
     json_str(&mut out, &d.encoding.encoding.name());
-    out.push_str(&format!(",\"size\":{},\"count\":{},\"multi\":{},", d.file_size, d.index.root.child_count, d.is_multi_root()));
+    out.push_str(&format!(
+        ",\"size\":{},\"count\":{},\"multi\":{},\"format\":\"{}\",",
+        d.file_size,
+        d.index.root.child_count,
+        d.is_multi_root(),
+        if d.index.xml { "XML" } else { "JSON" }
+    ));
     match &d.index.error {
         Some(e) => {
             out.push_str("\"error\":");
@@ -260,6 +278,17 @@ pub extern "system" fn Java_com_jview_app_Native_top<'l>(mut env: JNIEnv<'l>, _c
     let v = s.doc.view();
     let json = nodes_json(&v, &outline::top_level(&v));
     ret_str(&mut env, &json)
+}
+
+/// Номер узла верхнего уровня, который раскрыть сразу (-1 — никакой).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_mainRoot<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, h: jlong) -> jint {
+    session(h)
+        .and_then(|s| {
+            let v = s.doc.view();
+            outline::main_root(&v, &outline::top_level(&v))
+        })
+        .map_or(-1, |i| i as jint)
 }
 
 #[unsafe(no_mangle)]

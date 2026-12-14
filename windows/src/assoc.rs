@@ -1,24 +1,32 @@
-//! Регистрация JView как программы для JSON-файлов (без прав администратора, HKCU).
+//! JView как программа для файлов (без прав администратора, только HKCU).
 //!
-//! Windows 7: JView сразу становится программой по умолчанию.
-//! Windows 8/10/11: система не даёт программам назначать себя самим — регистрируемся
-//! (JView появляется в «Открыть с помощью» и в «Приложениях по умолчанию»)
-//! и открываем нужную страницу настроек, где пользователь выбирает JView.
+//! Расширения включаются по одному (меню «Файл → Программа по умолчанию»).
+//! Windows 7: включённое расширение сразу открывается в JView.
+//! Windows 8/10/11: система не даёт программам назначать себя самим —
+//! JView регистрируется (появляется в «Открыть с помощью» и в «Приложениях
+//! по умолчанию»), а окончательный выбор пользователь делает в настройках Windows.
 
-use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::Shell::{SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-pub const EXTENSIONS: &[&str] = &[".json", ".jsonl", ".ndjson", ".geojson"];
-const PROG_ID: &str = "JView.json";
+/// Расширения, которые можно назначить JView.
+pub const EXTENSIONS: &[&str] = &[".json", ".jsonl", ".ndjson", ".geojson", ".xml"];
+/// Расширения JSON (для `JView.exe --register`).
+pub const JSON_EXTENSIONS: &[&str] = &[".json", ".jsonl", ".ndjson", ".geojson"];
+
+const CAPS: &str = r"Software\JView\Capabilities";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn prog_id(ext: &str) -> &'static str {
+    if ext == ".xml" { "JView.xml" } else { "JView.json" }
+}
+
 /// Записать строковое значение (name = "" — значение по умолчанию).
-unsafe fn set_str(path: &str, name: &str, value: &str) -> Result<(), u32> {
+fn set_str(path: &str, name: &str, value: &str) -> Result<(), String> {
     unsafe {
         let mut key: HKEY = std::ptr::null_mut();
         let p = wide(path);
@@ -34,66 +42,110 @@ unsafe fn set_str(path: &str, name: &str, value: &str) -> Result<(), u32> {
             std::ptr::null_mut(),
         );
         if r != 0 {
-            return Err(r);
+            return Err(format!("registry error {r} ({path})"));
         }
         let n = wide(name);
         let v = wide(value);
         let r = RegSetValueExW(key, if name.is_empty() { std::ptr::null() } else { n.as_ptr() }, 0, REG_SZ, v.as_ptr() as *const u8, (v.len() * 2) as u32);
         RegCloseKey(key);
-        if r == 0 { Ok(()) } else { Err(r) }
+        if r == 0 { Ok(()) } else { Err(format!("registry error {r} ({path})")) }
     }
 }
 
-pub enum Outcome {
-    /// Windows 7: JView уже программа по умолчанию.
-    Done,
-    /// Windows 8+: зарегистрировано, открыты настройки — выбор за пользователем.
-    OpenedSettings,
+fn get_str(path: &str, name: &str) -> Option<String> {
+    unsafe {
+        let p = wide(path);
+        let n = wide(name);
+        let mut buf = [0u16; 512];
+        let mut size = (buf.len() * 2) as u32;
+        let r = RegGetValueW(
+            HKEY_CURRENT_USER,
+            p.as_ptr(),
+            if name.is_empty() { std::ptr::null() } else { n.as_ptr() },
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut size,
+        );
+        if r != 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
 }
 
-/// Зарегистрировать JView для JSON-расширений. `build` — номер сборки Windows.
-pub fn register(build: u32, description: &str) -> Result<Outcome, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe = exe.display().to_string();
+fn delete_value(path: &str, name: &str) {
+    unsafe {
+        let p = wide(path);
+        let n = wide(name);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, p.as_ptr(), if name.is_empty() { std::ptr::null() } else { n.as_ptr() });
+    }
+}
+
+fn notify() {
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+}
+
+/// Включено ли расширение для JView.
+pub fn is_registered(ext: &str) -> bool {
+    get_str(&format!(r"{CAPS}\FileAssociations"), ext).is_some()
+}
+
+/// Общая регистрация программы (идентификаторы типов, «Открыть с помощью», сведения для настроек).
+fn register_app(desc_json: &str, desc_xml: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.display().to_string();
     let open_cmd = format!("\"{exe}\" \"%1\"");
     let icon = format!("\"{exe}\",0");
-    let err = |e: u32| format!("ошибка реестра {e}");
-    unsafe {
-        // ProgID: как открывать и какую иконку показывать
-        set_str(&format!(r"Software\Classes\{PROG_ID}"), "", description).map_err(err)?;
-        set_str(&format!(r"Software\Classes\{PROG_ID}\DefaultIcon"), "", &icon).map_err(err)?;
-        set_str(&format!(r"Software\Classes\{PROG_ID}\shell\open\command"), "", &open_cmd).map_err(err)?;
-        // «Открыть с помощью»
-        set_str(r"Software\Classes\Applications\JView.exe", "FriendlyAppName", "JView").map_err(err)?;
-        set_str(r"Software\Classes\Applications\JView.exe\shell\open\command", "", &open_cmd).map_err(err)?;
-        // Сведения для «Приложений по умолчанию»
-        set_str(r"Software\JView\Capabilities", "ApplicationName", "JView").map_err(err)?;
-        set_str(r"Software\JView\Capabilities", "ApplicationDescription", description).map_err(err)?;
-        set_str(r"Software\RegisteredApplications", "JView", r"Software\JView\Capabilities").map_err(err)?;
-        for ext in EXTENSIONS {
-            set_str(&format!(r"Software\Classes\{ext}\OpenWithProgids"), PROG_ID, "").map_err(err)?;
-            set_str(r"Software\Classes\Applications\JView.exe\SupportedTypes", ext, "").map_err(err)?;
-            set_str(r"Software\JView\Capabilities\FileAssociations", ext, PROG_ID).map_err(err)?;
-        }
+    for (id, desc) in [("JView.json", desc_json), ("JView.xml", desc_xml)] {
+        set_str(&format!(r"Software\Classes\{id}"), "", desc)?;
+        set_str(&format!(r"Software\Classes\{id}\DefaultIcon"), "", &icon)?;
+        set_str(&format!(r"Software\Classes\{id}\shell\open\command"), "", &open_cmd)?;
+    }
+    set_str(r"Software\Classes\Applications\JView.exe", "FriendlyAppName", "JView")?;
+    set_str(r"Software\Classes\Applications\JView.exe\shell\open\command", "", &open_cmd)?;
+    set_str(CAPS, "ApplicationName", "JView")?;
+    set_str(CAPS, "ApplicationDescription", desc_json)?;
+    set_str(r"Software\RegisteredApplications", "JView", CAPS)?;
+    Ok(())
+}
 
-        let outcome = if build < 9200 {
-            // Windows 7: назначаем напрямую и снимаем прежний выбор пользователя
-            for ext in EXTENSIONS {
-                set_str(&format!(r"Software\Classes\{ext}"), "", PROG_ID).map_err(err)?;
-                let uc = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\UserChoice"));
-                RegDeleteKeyW(HKEY_CURRENT_USER, uc.as_ptr());
-            }
-            Outcome::Done
-        } else {
-            Outcome::OpenedSettings
-        };
-        SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null());
-        if let Outcome::OpenedSettings = outcome {
-            // Windows 11 откроет сразу страницу JView, Windows 10 — общий список
-            let uri = wide("ms-settings:defaultapps?registeredAppUser=JView");
-            let verb = wide("open");
-            ShellExecuteW(std::ptr::null_mut() as HWND, verb.as_ptr(), uri.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+/// Включить JView для расширения. `build` — номер сборки Windows.
+pub fn register(ext: &str, build: u32, desc_json: &str, desc_xml: &str) -> Result<(), String> {
+    register_app(desc_json, desc_xml)?;
+    let id = prog_id(ext);
+    set_str(&format!(r"Software\Classes\{ext}\OpenWithProgids"), id, "")?;
+    set_str(r"Software\Classes\Applications\JView.exe\SupportedTypes", ext, "")?;
+    set_str(&format!(r"{CAPS}\FileAssociations"), ext, id)?;
+    if build < 9200 {
+        // Windows 7: назначаем напрямую и снимаем прежний выбор пользователя
+        set_str(&format!(r"Software\Classes\{ext}"), "", id)?;
+        unsafe {
+            let uc = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\UserChoice"));
+            RegDeleteKeyW(HKEY_CURRENT_USER, uc.as_ptr());
         }
-        Ok(outcome)
+    }
+    notify();
+    Ok(())
+}
+
+/// Выключить JView для расширения.
+pub fn unregister(ext: &str) {
+    let id = prog_id(ext);
+    delete_value(&format!(r"Software\Classes\{ext}\OpenWithProgids"), id);
+    delete_value(r"Software\Classes\Applications\JView.exe\SupportedTypes", ext);
+    delete_value(&format!(r"{CAPS}\FileAssociations"), ext);
+    if get_str(&format!(r"Software\Classes\{ext}"), "").as_deref() == Some(id) {
+        delete_value(&format!(r"Software\Classes\{ext}"), "");
+    }
+    notify();
+}
+
+/// Открыть «Приложения по умолчанию» (Windows 11 — сразу страницу JView).
+pub fn open_settings() {
+    unsafe {
+        let uri = wide("ms-settings:defaultapps?registeredAppUser=JView");
+        let verb = wide("open");
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), uri.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
     }
 }

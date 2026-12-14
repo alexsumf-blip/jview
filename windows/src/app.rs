@@ -43,7 +43,8 @@ const ID_RESULTS: i32 = 110;
 const CMD_OPEN: u16 = 1001;
 const CMD_REOPEN: u16 = 1002;
 const CMD_EXIT: u16 = 1003;
-const CMD_ASSOCIATE: u16 = 1004;
+const CMD_ASSOC_BASE: u16 = 1400;
+const CMD_ASSOC_SETTINGS: u16 = 1420;
 const CMD_COPY_VALUE: u16 = 1010;
 const CMD_COPY_PATH: u16 = 1011;
 const CMD_COPY_KEY: u16 = 1012;
@@ -150,6 +151,7 @@ struct App {
     menu_enc: Cell<HMENU>,
     menu_view: Cell<HMENU>,
     menu_lang: Cell<HMENU>,
+    menu_assoc: Cell<HMENU>,
     menu_theme: Cell<HMENU>,
     wrap: Cell<bool>,
 
@@ -257,12 +259,12 @@ pub fn run() {
     // JView.exe --register — зарегистрировать для JSON-файлов без окна (для установки)
     if std::env::args().nth(1).as_deref() == Some("--register") {
         i18n::set_lang(effective_lang(&load_settings()));
-        let desc = tr!("JSON-файл (JView)", "JSON-файл (JView)", "JSON file (JView)");
-        let code = match crate::assoc::register(theme::windows_build(), &desc) {
-            Ok(_) => 0,
-            Err(_) => 1,
-        };
-        std::process::exit(code);
+        // JView.exe --register [.json .xml ...] — по умолчанию все расширения JSON
+        let (dj, dx) = assoc_descriptions();
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        let exts: Vec<&str> = if args.is_empty() { crate::assoc::JSON_EXTENSIONS.to_vec() } else { args.iter().map(|s| s.as_str()).collect() };
+        let ok = exts.iter().all(|e| crate::assoc::register(e, theme::windows_build(), &dj, &dx).is_ok());
+        std::process::exit(if ok { 0 } else { 1 });
     }
     unsafe { windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(1, Some(crash_veh)) };
     unsafe {
@@ -314,6 +316,7 @@ pub fn run() {
             menu_enc: Cell::new(std::ptr::null_mut()),
             menu_view: Cell::new(std::ptr::null_mut()),
             menu_lang: Cell::new(std::ptr::null_mut()),
+            menu_assoc: Cell::new(std::ptr::null_mut()),
             menu_theme: Cell::new(std::ptr::null_mut()),
             wrap: Cell::new(false),
             doc: RefCell::new(None),
@@ -583,30 +586,43 @@ unsafe fn relabel(a: &App) {
 }
 
 // ---------- программа по умолчанию ----------
-fn associate(a: &App) {
-    let exts = crate::assoc::EXTENSIONS.join(", ");
-    let desc = tr!("JSON-файл (JView)", "JSON-файл (JView)", "JSON file (JView)");
-    match crate::assoc::register(theme::windows_build(), &desc) {
-        Ok(crate::assoc::Outcome::Done) => message(
+fn assoc_descriptions() -> (String, String) {
+    (tr!("Файл JSON (JView)", "Файл JSON (JView)", "JSON file (JView)"), tr!("Файл XML (JView)", "Файл XML (JView)", "XML file (JView)"))
+}
+
+/// Включить/выключить JView для расширения.
+fn toggle_assoc(a: &App, ext: &str) {
+    if crate::assoc::is_registered(ext) {
+        crate::assoc::unregister(ext);
+        unsafe { update_enc_menu(a) };
+        return;
+    }
+    let (dj, dx) = assoc_descriptions();
+    let build = theme::windows_build();
+    match crate::assoc::register(ext, build, &dj, &dx) {
+        Ok(()) if build < 9200 => message(
             a,
             &tr!(
-                "Готово: JView відкриває {exts} за замовчуванням.\n\nЯкщо перенесете JView.exe в іншу папку — виконайте цю команду ще раз.",
-                "Готово: JView открывает {exts} по умолчанию.\n\nЕсли перенесёте JView.exe в другую папку — выполните эту команду ещё раз.",
-                "Done: JView now opens {exts} by default.\n\nIf you move JView.exe to another folder, run this command again."
+                "Готово: файли {ext} тепер відкриваються в JView.\n\nЯкщо перенесете JView.exe в іншу папку — увімкніть ще раз.",
+                "Готово: файлы {ext} теперь открываются в JView.\n\nЕсли перенесёте JView.exe в другую папку — включите ещё раз.",
+                "Done: {ext} files now open in JView.\n\nIf you move JView.exe to another folder, turn this on again."
             ),
             MB_ICONINFORMATION,
         ),
-        Ok(crate::assoc::Outcome::OpenedSettings) => message(
-            a,
-            &tr!(
-                "JView зареєстровано для {exts}.\n\nWindows дозволяє вибрати програму за замовчуванням тільки вам — відкрилося вікно «Програми за замовчуванням»: виберіть там JView для потрібних розширень (у Windows 10 — «Вибрати стандартні програми за типом файлу»).\n\nJView також з’явився в меню «Відкрити за допомогою». Якщо перенесете JView.exe в іншу папку — виконайте цю команду ще раз.",
-                "JView зарегистрирован для {exts}.\n\nWindows разрешает выбрать программу по умолчанию только вам — открылось окно «Приложения по умолчанию»: выберите там JView для нужных расширений (в Windows 10 — «Выбор стандартных приложений для типов файлов»).\n\nJView также появился в меню «Открыть с помощью». Если перенесёте JView.exe в другую папку — выполните эту команду ещё раз.",
-                "JView is registered for {exts}.\n\nWindows only lets you choose the default app yourself — the Default apps settings have opened: pick JView there for the extensions you need (on Windows 10: “Choose default apps by file type”).\n\nJView also appears in “Open with”. If you move JView.exe to another folder, run this command again."
-            ),
-            MB_ICONINFORMATION,
-        ),
+        Ok(()) => {
+            let t = wide(&tr!(
+                "JView зареєстровано для {ext} і з’явився в «Відкрити за допомогою».\n\nЗробити JView програмою за замовчуванням Windows дозволяє тільки вам: у «Програмах за замовчуванням» виберіть JView для {ext}.\n\nВідкрити ці налаштування зараз? (Їх можна відкрити й пізніше: Файл → Програма за замовчуванням.)",
+                "JView зарегистрирован для {ext} и появился в «Открыть с помощью».\n\nСделать JView программой по умолчанию Windows разрешает только вам: в «Приложениях по умолчанию» выберите JView для {ext}.\n\nОткрыть эти настройки сейчас? (Их можно открыть и позже: Файл → Программа по умолчанию.)",
+                "JView is registered for {ext} and appears in “Open with”.\n\nOnly you can make JView the default app in Windows: in “Default apps”, choose JView for {ext}.\n\nOpen these settings now? (You can also do it later: File → Default app for.)"
+            ));
+            let c = wide("JView");
+            if unsafe { MessageBoxW(a.hwnd.get(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) } == IDYES {
+                crate::assoc::open_settings();
+            }
+        }
         Err(e) => message(a, &tr!("Не вдалося зареєструвати JView: {e}", "Не удалось зарегистрировать JView: {e}", "Could not register JView: {e}"), MB_ICONERROR),
     }
+    unsafe { update_enc_menu(a) };
 }
 
 // ---------- настройки: язык и тема ----------
@@ -793,15 +809,20 @@ unsafe fn build_menu(a: &App) {
         popup(file, enc, &tr!("&Кодування", "&Кодировка", "&Encoding"));
         a.menu_enc.set(enc);
         sep(file);
-        add(
-            file,
-            CMD_ASSOCIATE,
-            &tr!(
-                "Зробити JView програмою за замовчуванням для JSON…",
-                "Сделать JView программой по умолчанию для JSON…",
-                "Make JView the default app for JSON…"
-            ),
-        );
+        let assoc = CreatePopupMenu();
+        for (i, ext) in crate::assoc::EXTENSIONS.iter().enumerate() {
+            add(assoc, CMD_ASSOC_BASE + i as u16, ext);
+        }
+        if theme::windows_build() >= 9200 {
+            sep(assoc);
+            add(
+                assoc,
+                CMD_ASSOC_SETTINGS,
+                &tr!("Відкрити «Програми за замовчуванням» Windows…", "Открыть «Приложения по умолчанию» Windows…", "Open Windows “Default apps”…"),
+            );
+        }
+        popup(file, assoc, &tr!("&Програма за замовчуванням", "&Программа по умолчанию", "&Default app for"));
+        a.menu_assoc.set(assoc);
         sep(file);
         add(file, CMD_EXIT, &tr!("Ви&хід", "&Выход", "E&xit"));
         popup(bar, file, &tr!("&Файл", "&Файл", "&File"));
@@ -881,6 +902,9 @@ unsafe fn update_enc_menu(a: &App) {
         }
         CheckMenuItem(a.menu_view.get(), CMD_WRAP as u32, MF_BYCOMMAND | if a.wrap.get() { MF_CHECKED } else { MF_UNCHECKED });
         let ck = |on: bool| MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED };
+        for (i, ext) in crate::assoc::EXTENSIONS.iter().enumerate() {
+            CheckMenuItem(a.menu_assoc.get(), (CMD_ASSOC_BASE + i as u16) as u32, ck(crate::assoc::is_registered(ext)));
+        }
         let st = a.settings.borrow();
         CheckMenuItem(a.menu_lang.get(), CMD_LANG_AUTO as u32, ck(st.lang.is_none()));
         for (i, l) in Lang::ALL.iter().enumerate() {
@@ -1054,7 +1078,8 @@ fn open_hint() -> String {
 
 /// Кодировка и размер файла в строке состояния.
 fn file_status(a: &App, doc: &Document) {
-    a.set_status(3, &doc.encoding.encoding.name());
+    let fmt = if doc.index.xml { "XML" } else { "JSON" };
+    a.set_status(3, &format!("{fmt} · {}", doc.encoding.encoding.name()));
     let mut info = human_size(doc.file_size);
     if doc.is_multi_root() {
         let n = doc.index.root.child_count;
@@ -1092,11 +1117,11 @@ fn on_open_done(a: &Rc<App>) {
             remember_recent(a, &path);
             let v = doc.view();
             let top = outline::top_level(&v);
-            let single = top.len() == 1;
+            let main = outline::main_root(&v, &top);
             unsafe {
                 insert_nodes(a, TVI_ROOT, top);
-                if single {
-                    let first = send(a.tree.get(), TVM_GETNEXTITEM, TVGN_ROOT as usize, 0);
+                if let Some(m) = main {
+                    let first = nth_child(a, TVI_ROOT, m).unwrap_or(0);
                     if first != 0 {
                         send(a.tree.get(), TVM_EXPAND, TVE_EXPAND as usize, first);
                         send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, first);
@@ -1141,9 +1166,9 @@ unsafe fn choose_file(a: &App) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 32768];
         let filter: Vec<u16> = tr!(
-            "JSON / NDJSON (*.json;*.jsonl;*.ndjson;*.geojson)\0*.json;*.jsonl;*.ndjson;*.geojson\0Усі файли (*.*)\0*.*\0\0",
-            "JSON / NDJSON (*.json;*.jsonl;*.ndjson;*.geojson)\0*.json;*.jsonl;*.ndjson;*.geojson\0Все файлы (*.*)\0*.*\0\0",
-            "JSON / NDJSON (*.json;*.jsonl;*.ndjson;*.geojson)\0*.json;*.jsonl;*.ndjson;*.geojson\0All files (*.*)\0*.*\0\0"
+            "JSON і XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0Усі файли (*.*)\0*.*\0\0",
+            "JSON и XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0Все файлы (*.*)\0*.*\0\0",
+            "JSON and XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0All files (*.*)\0*.*\0\0"
         )
         .encode_utf16()
         .collect();
@@ -1688,14 +1713,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         &{
                             let ver = jview_core::version();
                             tr!(
-                                "JView {ver}\n\nПереглядач величезних JSON-файлів.\nДерево, пошук, кодування, файли на кілька гігабайт.\n\nCtrl+O — відкрити, Ctrl+F — пошук, F3 — наступний збіг.\n\nhttps://github.com/alexsumf-blip/jview",
-                                "JView {ver}\n\nПросмотрщик огромных JSON-файлов.\nДерево, поиск, кодировки, файлы в несколько гигабайт.\n\nCtrl+O — открыть, Ctrl+F — поиск, F3 — следующее совпадение.\n\nhttps://github.com/alexsumf-blip/jview",
-                                "JView {ver}\n\nViewer for huge JSON files.\nTree, search, encodings, multi-gigabyte files.\n\nCtrl+O — open, Ctrl+F — search, F3 — next match.\n\nhttps://github.com/alexsumf-blip/jview"
+                                "JView {ver}\n\nПереглядач величезних файлів JSON і XML.\nДерево, пошук, кодування, файли на кілька гігабайт.\n\nCtrl+O — відкрити, Ctrl+F — пошук, F3 — наступний збіг.\n\nhttps://github.com/alexsumf-blip/jview",
+                                "JView {ver}\n\nПросмотрщик огромных файлов JSON и XML.\nДерево, поиск, кодировки, файлы в несколько гигабайт.\n\nCtrl+O — открыть, Ctrl+F — поиск, F3 — следующее совпадение.\n\nhttps://github.com/alexsumf-blip/jview",
+                                "JView {ver}\n\nViewer for huge JSON and XML files.\nTree, search, encodings, multi-gigabyte files.\n\nCtrl+O — open, Ctrl+F — search, F3 — next match.\n\nhttps://github.com/alexsumf-blip/jview"
                             )
                         },
                         MB_ICONINFORMATION,
                     ),
-                    CMD_ASSOCIATE => associate(&a),
+                    _ if (CMD_ASSOC_BASE..CMD_ASSOC_BASE + crate::assoc::EXTENSIONS.len() as u16).contains(&id) => {
+                        toggle_assoc(&a, crate::assoc::EXTENSIONS[(id - CMD_ASSOC_BASE) as usize])
+                    }
+                    CMD_ASSOC_SETTINGS => crate::assoc::open_settings(),
                     CMD_LANG_AUTO => set_language(&a, None),
                     _ if (CMD_LANG_BASE..CMD_LANG_BASE + Lang::ALL.len() as u16).contains(&id) => {
                         set_language(&a, Some(Lang::ALL[(id - CMD_LANG_BASE) as usize]))

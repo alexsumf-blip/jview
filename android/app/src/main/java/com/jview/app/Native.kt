@@ -27,6 +27,8 @@ object Native {
     @JvmStatic external fun version(): String
 
     @JvmStatic external fun top(h: Long): String
+    /** Какой узел верхнего уровня раскрыть сразу (-1 — никакой). */
+    @JvmStatic external fun mainRoot(h: Long): Int
     @JvmStatic external fun expand(h: Long, node: LongArray): String
     @JvmStatic external fun value(h: Long, node: LongArray, maxBytes: Int): String
     @JvmStatic external fun copyValue(h: Long, node: LongArray, maxBytes: Int): String?

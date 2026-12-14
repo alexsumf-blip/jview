@@ -1,6 +1,6 @@
 # Снимает скриншоты JView на настоящей Windows (запускается в GitHub Actions).
 #   powershell -File tools/screens/windows.ps1 -Exe target/release/JView.exe -Json sample.json -Out shots
-param([string]$Exe, [string]$Json, [string]$Out, [string]$Lang = "ru", [string]$Theme = "light", [string]$Prefix = "windows")
+param([string]$Exe, [string]$Json, [string]$Out, [string]$Lang = "ru", [string]$Theme = "light", [string]$Prefix = "windows", [switch]$OpenOnly)
 $ErrorActionPreference = "Stop"
 $env:JVIEW_NO_CRASH_DIALOG = "1"
 
@@ -51,6 +51,12 @@ function Shot([string]$name) {
     Write-Host "снято: $name"
 }
 function Keys([string]$k, [int]$ms = 250) { [W]::SetForegroundWindow($h) | Out-Null; [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds $ms }
+
+if ($OpenOnly) {
+    Shot "$Prefix.png"
+    Stop-Process -Id $p.Id -Force
+    exit 0
+}
 
 # 1. Дерево: users → [0 … 999] → запись [2] (справа — её JSON)
 Keys "{DOWN}"; Keys "{DOWN}"; Keys "{RIGHT}" 600
