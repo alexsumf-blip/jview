@@ -1,6 +1,6 @@
 name: CI
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 jobs:
   test:
@@ -17,6 +17,25 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'windows-latest'
         with:
-          name: jview-windows
-          path: target/release/*.exe
+          name: JView-windows10-11
+          path: |
+            target/release/JView.exe
+            target/release/jview.exe
+          retention-days: 7
+
+  # Сборка, которая работает на Windows 7, 8, 10 и 11.
+  win7:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: nightly
+          components: rust-src
+      - run: cargo +nightly build --release -p jview-win -Z build-std=std,panic_abort --target x86_64-win7-windows-msvc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JView-windows7-11
+          path: target/x86_64-win7-windows-msvc/release/JView.exe
           retention-days: 7
