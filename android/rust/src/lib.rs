@@ -195,19 +195,22 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
     name: JString<'l>,
     temp_dir: JString<'l>,
     encoding: JString<'l>,
+    zip_entry: JString<'l>,
     listener: JObject<'l>,
 ) -> jlong {
     let name = jstr(&mut env, &name).unwrap_or_default();
+    let zip_entry = jstr(&mut env, &zip_entry).filter(|s| !s.is_empty());
     let temp = jstr(&mut env, &temp_dir);
     let enc = jstr(&mut env, &encoding).filter(|s| !s.is_empty());
     // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
     let file = unsafe { File::from_raw_fd(fd) };
-    let opts = OpenOptions { encoding: enc, temp_dir: temp.map(Into::into) };
+    let opts = OpenOptions { encoding: enc, temp_dir: temp.map(Into::into), zip_entry };
     let r = Document::open_file(file, Path::new(&name), &opts, &mut |ph, d, t| {
         let code = match ph {
             Phase::Detecting => 0,
             Phase::Decoding => 1,
             Phase::Indexing => 2,
+            Phase::Unpacking => 8,
         };
         call_progress(&mut env, &listener, code, d, t)
     });
@@ -216,6 +219,11 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             SESSIONS.lock().unwrap().insert(id, Arc::new(Session { doc, hits: Mutex::new(Vec::new()) }));
             id
+        }
+        // в ZIP несколько файлов: особое сообщение, Kotlin покажет выбор
+        Err(jview_core::OpenError::ChooseEntry(list)) => {
+            throw(&mut env, &format!("\u{1}ZIP\n{}", list.join("\n")));
+            0
         }
         Err(e) => {
             throw(&mut env, &e.to_string());
@@ -236,6 +244,11 @@ pub extern "system" fn Java_com_jview_app_Native_info<'l>(mut env: JNIEnv<'l>, _
     let d = &s.doc;
     let mut out = String::from("{\"encoding\":");
     json_str(&mut out, &d.encoding.encoding.name());
+    out.push_str(",\"packed\":");
+    match &d.packed {
+        Some(p) => json_str(&mut out, p),
+        None => out.push_str("null"),
+    }
     out.push_str(&format!(
         ",\"size\":{},\"count\":{},\"multi\":{},\"format\":\"{}\",",
         d.file_size,

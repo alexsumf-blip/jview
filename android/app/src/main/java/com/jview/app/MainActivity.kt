@@ -143,6 +143,7 @@ class MainActivity : Activity() {
             loadRecent().getOrNull(pos)?.let { (u, _) -> openUri(Uri.parse(u)) }
         }
 
+        setupDragAndDrop()
         refreshAll()
         if (savedInstanceState == null) handleIntent(intent)
     }
@@ -306,6 +307,7 @@ class MainActivity : Activity() {
 
         closeDocument()
         S.busy = true
+        if (S.uri != uri) S.zipEntry = null
         S.uri = uri
         S.name = name
         title = name
@@ -317,7 +319,7 @@ class MainActivity : Activity() {
             try {
                 val fd = if (isStream) copyToCache(pfd) else pfd.detachFd()
                 S.diag("Descriptor passed to core: $fd")
-                val h = Native.open(fd, name, temp, encoding, Progress { ph, d, t ->
+                val h = Native.open(fd, name, temp, encoding, S.zipEntry, Progress { ph, d, t ->
                     ui.post { current?.onOpenProgress(ph, d, t) }
                     true
                 })
@@ -328,6 +330,39 @@ class MainActivity : Activity() {
                     S.busy = false
                     current?.onOpenFailed(name, e.message ?: e.toString())
                 }
+            }
+        }
+    }
+
+    /**
+     * Перетаскивание файла в окно (планшеты, ChromeOS, режим нескольких окон; Android 7+).
+     */
+    private fun setupDragAndDrop() {
+        if (android.os.Build.VERSION.SDK_INT < 24) return
+        val root = findViewById<View>(android.R.id.content)
+        root.setOnDragListener { _, ev ->
+            when (ev.action) {
+                android.view.DragEvent.ACTION_DRAG_STARTED -> !S.busy
+                android.view.DragEvent.ACTION_DROP -> {
+                    val clip = ev.clipData
+                    val item = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
+                    val uri = item?.uri
+                    if (uri != null) {
+                        try {
+                            requestDragAndDropPermissions(ev)
+                        } catch (_: Exception) {
+                        }
+                        openUri(uri)
+                        true
+                    } else {
+                        val text = item?.text?.toString()
+                        if (!text.isNullOrBlank()) {
+                            openText(text, null)
+                            true
+                        } else false
+                    }
+                }
+                else -> true
             }
         }
     }
@@ -375,6 +410,7 @@ class MainActivity : Activity() {
             return
         }
         val what = when (phase) {
+            8 -> getString(R.string.phase_unpack)
             0 -> getString(R.string.phase_detect)
             1 -> getString(R.string.phase_decode)
             else -> getString(R.string.phase_index)
@@ -386,6 +422,21 @@ class MainActivity : Activity() {
 
     private fun onOpenFailed(name: String, msg: String) {
         hideProgress()
+        if (msg.startsWith("\u0001ZIP\n")) {
+            // в архиве несколько файлов — выбрать один и открыть снова
+            val names = msg.substringAfter('\n').split('\n').filter { it.isNotEmpty() }
+            status.text = getString(R.string.choose_in_archive)
+            AlertDialog.Builder(this)
+                .setTitle(R.string.choose_in_archive)
+                .setItems(names.toTypedArray()) { _, i ->
+                    S.zipEntry = names[i]
+                    S.uri?.let { openUri(it) }
+                }
+                .setNegativeButton(R.string.cancel) { _, _ -> refreshAll() }
+                .show()
+            refreshAll()
+            return
+        }
         status.text = getString(R.string.cannot_open_status, name)
         AlertDialog.Builder(this).setTitle(R.string.cannot_open_title).setMessage("$name\n\n$msg").setPositiveButton(R.string.ok, null).show()
         refreshAll()
@@ -397,6 +448,7 @@ class MainActivity : Activity() {
         val info = JSONObject(Native.info(h))
         S.size = info.optLong("size")
         S.encodingName = info.optString("encoding")
+        S.packed = if (info.isNull("packed")) null else info.optString("packed")
         S.format = info.optString("format", "JSON")
         S.multi = info.optBoolean("multi")
         S.error = if (info.isNull("error")) null else info.optString("error")
@@ -467,6 +519,7 @@ class MainActivity : Activity() {
 
     private fun fileSummary(): String {
         val sb = StringBuilder("${S.name} · ${humanSize(S.size)} · ${S.format} · ${S.encodingName}")
+        S.packed?.let { sb.append(" · ").append(if (it == "gzip") "gz" else it) }
         if (S.multi) sb.append(getString(R.string.lines_count, S.roots.size))
         return sb.toString()
     }

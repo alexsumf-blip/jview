@@ -75,4 +75,6 @@
     <string name="size_mb">%1$.1f MB</string>
     <string name="size_kb">%1$.1f KB</string>
     <string name="size_b">%1$d B</string>
+    <string name="phase_unpack">Unpacking</string>
+    <string name="choose_in_archive">Which file to open from the archive?</string>
 </resources>

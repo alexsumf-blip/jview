@@ -23,6 +23,8 @@ object AppState {
     var uri: Uri? = null
     var name = ""
     var encoding: String? = null
+    /** Выбранный файл в ZIP-архиве. */
+    var zipEntry: String? = null
     var busy = false
     /** Диагностика последнего открытия (видна в «О программе»). */
     val diag = StringBuilder()
@@ -36,6 +38,8 @@ object AppState {
 
     var size = 0L
     var encodingName = ""
+    /** "gzip" или "zip: имя" — если файл распакован из архива. */
+    var packed: String? = null
     var format = "JSON"
     var multi = false
     var error: String? = null

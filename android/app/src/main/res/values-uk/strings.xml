@@ -75,4 +75,6 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="phase_unpack">Розпакування</string>
+    <string name="choose_in_archive">Який файл відкрити з архіву?</string>
 </resources>

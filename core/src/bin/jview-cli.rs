@@ -19,9 +19,11 @@ fn rss_anon_mb() -> f64 {
 }
 
 fn open(path: &str, enc: Option<String>) -> Document {
+    let args: Vec<String> = std::env::args().collect();
+    let zip_entry = args.iter().position(|s| s == "--entry").and_then(|i| args.get(i + 1).cloned());
     let t = Instant::now();
     let mut last = Phase::Detecting;
-    let doc = Document::open(Path::new(path), &OpenOptions { encoding: enc, temp_dir: None }, &mut |p, d, tot| {
+    let doc = Document::open(Path::new(path), &OpenOptions { encoding: enc, temp_dir: None, zip_entry }, &mut |p, d, tot| {
         if p != last {
             let secs = t.elapsed().as_secs_f64();
             eprintln!("{}", tr!("  {last:?} завершено за {secs:.2} с", "  {last:?} закончено за {secs:.2} с", "  {last:?} done in {secs:.2} s"));
@@ -32,9 +34,17 @@ fn open(path: &str, enc: Option<String>) -> Document {
     })
     .unwrap_or_else(|e| {
         eprintln!("{}", tr!("помилка: {e}", "ошибка: {e}", "error: {e}"));
+        if let OpenError::ChooseEntry(list) = &e {
+            for n in list {
+                eprintln!("  --entry {n}");
+            }
+        }
         std::process::exit(1)
     });
     let secs = t.elapsed().as_secs_f64();
+    if let Some(p) = &doc.packed {
+        eprintln!("{}", tr!("розпаковано: {p}", "распаковано: {p}", "unpacked: {p}"));
+    }
     let (mbps, enc, src) = (doc.file_size as f64 / 1048576.0 / secs.max(1e-9), doc.encoding.encoding.name(), doc.encoding.source);
     let (idx_mb, mem) = (doc.index.memory_bytes() as f64 / 1048576.0, rss_anon_mb());
     eprintln!(
@@ -152,9 +162,9 @@ fn main() {
             eprintln!(
                 "{}",
                 tr!(
-                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
+                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  --entry ІМ'Я — який файл відкрити з ZIP\n  Мова: змінна JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  --entry ИМЯ — какой файл открыть из ZIP\n  Язык: переменная JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  --entry NAME — which file to open from a ZIP\n  Language: JVIEW_LANG=uk|ru|en"
                 )
             );
         }
