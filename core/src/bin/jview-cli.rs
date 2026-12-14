@@ -1,7 +1,7 @@
 //! Консольная утилита для проверки ядра.
 //!   jview-cli info FILE
 //!   jview-cli ls FILE [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]
-//!   jview-cli find FILE ТЕКСТ [-i] [-r] [-w] [--keys|--values] [--max N]
+//!   jview-cli find FILE ТЕКСТ [-i] [-r] [-w] [--keys|--values|--query] [--max N]
 //!   jview-cli gen FILE МЕГАБАЙТ [records|tiny|ndjson|xml]
 //!   jview-cli save FILE ВЫХОД [pretty|min|asis] [ПУТЬ 0/5/2]
 //!   jview-cli stats FILE
@@ -121,6 +121,7 @@ fn main() {
                     "-w" => o.whole_word = true,
                     "--keys" => o.scope = Scope::Keys,
                     "--values" => o.scope = Scope::Values,
+                    "--query" | "-q" => o.scope = Scope::Query,
                     "--max" => o.max_results = a[i + 1].parse().unwrap(),
                     _ => {}
                 }
@@ -200,9 +201,9 @@ fn main() {
             eprintln!(
                 "{}",
                 tr!(
-                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВИХІД [pretty|min|asis] [ШЛЯХ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВЫХОД [pretty|min|asis] [ПУТЬ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli save FILE OUT [pretty|min|asis] [PATH 0/5/2]\n  jview-cli stats FILE\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
+                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВИХІД [pretty|min|asis] [ШЛЯХ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВЫХОД [pretty|min|asis] [ПУТЬ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli save FILE OUT [pretty|min|asis] [PATH 0/5/2]\n  jview-cli stats FILE\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
                 )
             );
         }

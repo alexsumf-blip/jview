@@ -8,6 +8,7 @@ pub mod index;
 pub mod nav;
 pub mod node;
 pub mod outline;
+pub mod query;
 pub mod search;
 pub mod stats;
 pub mod xml;

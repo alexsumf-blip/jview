@@ -76,6 +76,9 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="scope_query">Запит JSONPath / XPath</string>
+    <string name="hint_jsonpath">$.users[?(@.age &gt; 30)].name</string>
+    <string name="hint_xpath">//book[@id=\'5\']/title</string>
     <string name="menu_save">Зберегти як…</string>
     <string name="menu_save_node">Зберегти вибраний вузол…</string>
     <string name="save_title">Зберегти файл</string>

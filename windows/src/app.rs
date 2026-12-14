@@ -606,11 +606,18 @@ unsafe fn relabel(a: &App) {
         let scope = a.scope.get();
         let sel = send(scope, CB_GETCURSEL, 0, 0).max(0);
         send(scope, CB_RESETCONTENT, 0, 0);
-        for s in [tr!("Скрізь", "Везде", "Everywhere"), tr!("Ключі", "Ключи", "Keys"), tr!("Значення", "Значения", "Values")] {
+        for s in [
+            tr!("Скрізь", "Везде", "Everywhere"),
+            tr!("Ключі", "Ключи", "Keys"),
+            tr!("Значення", "Значения", "Values"),
+            tr!("Запит JSONPath / XPath", "Запрос JSONPath / XPath", "JSONPath / XPath query"),
+        ] {
             let w = wide(&s);
             send(scope, CB_ADDSTRING, 0, w.as_ptr() as isize);
         }
         send(scope, CB_SETCURSEL, sel as usize, 0);
+        send(scope, CB_SETDROPPEDWIDTH, a.s(230) as usize, 0);
+        update_search_cue(a);
         for (i, name) in [tr!("Шлях", "Путь", "Path"), tr!("Значення", "Значение", "Value")].iter().enumerate() {
             let mut t = wide(name);
             let mut col: LVCOLUMNW = std::mem::zeroed();
@@ -1191,6 +1198,7 @@ fn on_open_done(a: &Rc<App>) {
                 SetFocus(a.tree.get());
             }
             file_status(a, &doc);
+            unsafe { update_search_cue(a) };
             let shown = path.display();
             if doc.file_size == 0 || doc.index.root.child_count == 0 {
                 a.set_status(0, &tr!("Файл порожній — у ньому немає даних", "Файл пустой — в нём нет данных", "The file is empty — it contains no data"));
@@ -1822,6 +1830,23 @@ fn clear_bookmarks(a: &App) {
 }
 
 // ---------- поиск ----------
+/// Подсказка в строке поиска: обычная или пример запроса JSONPath / XPath.
+unsafe fn update_search_cue(a: &App) {
+    unsafe {
+        let query = send(a.scope.get(), CB_GETCURSEL, 0, 0) == 3;
+        let xml = a.doc().is_some_and(|d| d.index.xml);
+        let text = if !query {
+            tr!("Пошук (Enter)…", "Поиск (Enter)…", "Search (Enter)…")
+        } else if xml {
+            tr!("XPath, напр. //book[@id='5']/title (Enter)", "XPath, напр. //book[@id='5']/title (Enter)", "XPath, e.g. //book[@id='5']/title (Enter)")
+        } else {
+            tr!("JSONPath, напр. $.users[?(@.age > 30)].name (Enter)", "JSONPath, напр. $.users[?(@.age > 30)].name (Enter)", "JSONPath, e.g. $.users[?(@.age > 30)].name (Enter)")
+        };
+        let cue = wide(&text);
+        send(a.search.get(), EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
+    }
+}
+
 fn stop_search(a: &App) {
     if let Some(c) = a.search_cancel.borrow_mut().take() {
         c.store(true, Ordering::Relaxed);
@@ -1838,6 +1863,7 @@ fn start_search(a: &Rc<App>) {
     let scope = match unsafe { send(a.scope.get(), CB_GETCURSEL, 0, 0) } {
         1 => Scope::Keys,
         2 => Scope::Values,
+        3 => Scope::Query,
         _ => Scope::All,
     };
     let opts = unsafe {
@@ -1850,7 +1876,7 @@ fn start_search(a: &Rc<App>) {
             max_results: MAX_HITS,
         }
     };
-    if let Err(e) = search::build_regex(&opts) {
+    if let Err(e) = search::check(&opts, doc.index.xml) {
         message(a, &tr!("Помилка в запиті:\n{e}", "Ошибка в запросе:\n{e}", "Query error:\n{e}"), MB_ICONWARNING);
         return;
     }
@@ -2201,6 +2227,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     x if x == ID_FIND as u16 && notify == BN_CLICKED => start_search(&a),
+                    x if x == ID_SCOPE as u16 && notify == CBN_SELCHANGE => update_search_cue(&a),
                     x if x == ID_STOP as u16 && notify == BN_CLICKED => stop_search(&a),
                     _ => return DefWindowProcW(hwnd, msg, wp, lp),
                 }

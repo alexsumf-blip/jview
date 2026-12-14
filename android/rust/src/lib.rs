@@ -356,7 +356,7 @@ pub extern "system" fn Java_com_jview_app_Native_positions<'l>(env: JNIEnv<'l>, 
 // ---------- поиск ----------
 
 /// flags: 1 — regex, 2 — учитывать регистр, 4 — целое слово.
-/// scope: 0 — везде, 1 — ключи, 2 — значения.
+/// scope: 0 — везде, 1 — ключи, 2 — значения, 3 — запрос JSONPath / XPath.
 /// Возвращает 0 — готово, 1 — достигнут лимит, 2 — отменено. Ошибка запроса — исключение.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_jview_app_Native_search<'l>(
@@ -379,11 +379,12 @@ pub extern "system" fn Java_com_jview_app_Native_search<'l>(
         scope: match scope {
             1 => Scope::Keys,
             2 => Scope::Values,
+            3 => Scope::Query,
             _ => Scope::All,
         },
         max_results: max_results.max(1) as usize,
     };
-    if let Err(e) = search::build_regex(&opts) {
+    if let Err(e) = search::check(&opts, s.doc.index.xml) {
         throw(&mut env, &format!("Ошибка в запросе: {e}"));
         return 2;
     }
