@@ -3,6 +3,7 @@
     <item android:id="@+id/action_search" android:title="@string/menu_search" android:showAsAction="always" />
     <item android:id="@+id/action_open" android:title="@string/menu_open" android:showAsAction="ifRoom" />
     <item android:id="@+id/action_recent" android:title="@string/recent_files" android:showAsAction="never" />
+    <item android:id="@+id/action_stats" android:title="@string/menu_stats" android:showAsAction="never" />
     <item android:id="@+id/action_encoding" android:title="@string/menu_encoding" android:showAsAction="never" />
     <item android:id="@+id/action_copy_path" android:title="@string/menu_copy_path" android:showAsAction="never" />
     <item android:id="@+id/action_collapse" android:title="@string/menu_collapse" android:showAsAction="never" />

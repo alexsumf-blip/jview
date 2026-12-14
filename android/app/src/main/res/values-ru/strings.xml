@@ -75,4 +75,7 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="menu_stats">Статистика файла</string>
+    <string name="stats_progress">Статистика… %1$d%%</string>
+    <string name="stats_title">Статистика: %1$s</string>
 </resources>

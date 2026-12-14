@@ -421,3 +421,16 @@ pub extern "system" fn Java_com_jview_app_Native_hitRow<'l>(mut env: JNIEnv<'l>,
     });
     ret_str(&mut env, &row.unwrap_or_default())
 }
+
+// ---------- статистика ----------
+
+/// Отчёт о файле (текст на языке интерфейса); null — отменено. Прогресс с phase = 6.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_stats<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, listener: JObject<'l>) -> jstring {
+    let Some(s) = session(h) else { return std::ptr::null_mut() };
+    let st = jview_core::stats::compute(&s.doc.view(), &mut |d, t| call_progress(&mut env, &listener, 6, d, t));
+    match st {
+        Some(st) => ret_str(&mut env, &jview_core::stats::report(&st)),
+        None => std::ptr::null_mut(),
+    }
+}

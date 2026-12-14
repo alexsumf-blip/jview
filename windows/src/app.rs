@@ -54,6 +54,7 @@ const CMD_NEXT: u16 = 1021;
 const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
 const CMD_ABOUT: u16 = 1030;
+const CMD_STATS: u16 = 1050;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -68,6 +69,8 @@ const WM_OPEN_PROGRESS: u32 = WM_APP + 1;
 const WM_OPEN_DONE: u32 = WM_APP + 2;
 const WM_SEARCH_UPDATE: u32 = WM_APP + 3;
 const WM_SEARCH_DONE: u32 = WM_APP + 4;
+const WM_STATS_PROGRESS: u32 = WM_APP + 7;
+const WM_STATS_DONE: u32 = WM_APP + 8;
 
 const SPLITTER: i32 = 5;
 const VALUE_MAX_BYTES: usize = 2 << 20;
@@ -181,6 +184,9 @@ struct App {
     br_panel: Cell<HBRUSH>,
     br_hot: Cell<HBRUSH>,
     status_texts: RefCell<Vec<String>>,
+    /// Статистика: идёт подсчёт; результат (для какого документа, текст отчёта).
+    stats_running: Cell<bool>,
+    stats_result: Arc<Mutex<Option<(usize, Option<String>)>>>,
 }
 
 thread_local! {
@@ -342,6 +348,8 @@ pub fn run() {
             br_panel: Cell::new(std::ptr::null_mut()),
             br_hot: Cell::new(std::ptr::null_mut()),
             status_texts: RefCell::new(vec![String::new(); 5]),
+            stats_running: Cell::new(false),
+            stats_result: Arc::new(Mutex::new(None)),
         });
         i18n::set_lang(effective_lang(&a.settings.borrow()));
         a.split_x.set(a.s(420));
@@ -385,6 +393,7 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F3, cmd: CMD_PREV },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'C' as u16, cmd: CMD_COPY_VALUE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'C' as u16, cmd: CMD_COPY_PATH },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'I' as u16, cmd: CMD_STATS },
         ];
         let haccel = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
@@ -841,6 +850,8 @@ unsafe fn build_menu(a: &App) {
 
         let view = CreatePopupMenu();
         add(view, CMD_WRAP, &tr!("&Перенесення рядків у значенні", "&Перенос строк в значении", "&Wrap lines in value"));
+        sep(view);
+        add(view, CMD_STATS, &tr!("&Статистика файлу\tCtrl+I", "&Статистика файла\tCtrl+I", "File &statistics\tCtrl+I"));
         sep(view);
         let lang = CreatePopupMenu();
         add(lang, CMD_LANG_AUTO, &tr!("Як у системі", "Как в системе", "System default"));
@@ -1389,6 +1400,50 @@ unsafe fn tree_context_menu(a: &App) {
     }
 }
 
+// ---------- статистика ----------
+fn start_stats(a: &App) {
+    let Some(doc) = a.doc() else {
+        message(a, &tr!("Спочатку відкрийте файл.", "Сначала откройте файл.", "Open a file first."), MB_ICONINFORMATION);
+        return;
+    };
+    if a.stats_running.get() {
+        return;
+    }
+    a.stats_running.set(true);
+    a.set_status(2, &tr!("Статистика…", "Статистика…", "Statistics…"));
+    let slot = a.stats_result.clone();
+    let hwnd = a.hwnd.get() as isize;
+    let id = Arc::as_ptr(&doc) as usize;
+    std::thread::spawn(move || {
+        let mut last = u64::MAX;
+        let st = jview_core::stats::compute(&doc.view(), &mut |d, t| {
+            let pm = if t > 0 { d.min(t) * 1000 / t } else { 0 };
+            if pm / 10 != last / 10 {
+                last = pm;
+                unsafe { PostMessageW(hwnd as HWND, WM_STATS_PROGRESS, pm as usize, 0) };
+            }
+            true
+        });
+        *slot.lock().unwrap() = Some((id, st.map(|s| jview_core::stats::report(&s))));
+        unsafe { PostMessageW(hwnd as HWND, WM_STATS_DONE, 0, 0) };
+    });
+}
+
+/// Отчёт — в панель значения (его можно выделить и скопировать).
+fn on_stats_done(a: &App) {
+    a.stats_running.set(false);
+    let Some((id, text)) = a.stats_result.lock().unwrap().take() else { return };
+    let Some(doc) = a.doc() else { return };
+    if Arc::as_ptr(&doc) as usize != id {
+        return; // за это время открыли другой файл
+    }
+    let Some(text) = text else { return };
+    let name = doc.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let head = tr!("Статистика: {name}", "Статистика: {name}", "Statistics: {name}");
+    unsafe { set_text(a.value.get(), &crlf(&format!("{head}\n\n{text}"))) };
+    a.set_status(2, &tr!("Статистику показано праворуч", "Статистика показана справа", "Statistics shown on the right"));
+}
+
 // ---------- поиск ----------
 fn stop_search(a: &App) {
     if let Some(c) = a.search_cancel.borrow_mut().take() {
@@ -1690,6 +1745,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         SetFocus(a.search.get());
                         send(a.search.get(), EM_SETSEL, 0, -1);
                     }
+                    CMD_STATS => start_stats(&a),
                     CMD_NEXT => step_result(&a, 1),
                     CMD_PREV => step_result(&a, -1),
                     CMD_GOTO_ERROR => {
@@ -1809,6 +1865,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_OPEN_DONE => {
                 on_open_done(&a);
+                0
+            }
+            WM_STATS_PROGRESS => {
+                let pct = wp / 10;
+                a.set_status(2, &tr!("Статистика… {pct}%", "Статистика… {pct}%", "Statistics… {pct}%"));
+                0
+            }
+            WM_STATS_DONE => {
+                on_stats_done(&a);
                 0
             }
             WM_SEARCH_UPDATE | WM_SEARCH_DONE => {

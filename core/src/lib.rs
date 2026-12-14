@@ -7,6 +7,7 @@ pub mod index;
 pub mod node;
 pub mod outline;
 pub mod search;
+pub mod stats;
 pub mod xml;
 
 use encoding::{DetectSource, Detected, TextEncoding};

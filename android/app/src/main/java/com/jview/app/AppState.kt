@@ -45,6 +45,8 @@ object AppState {
     val visible = ArrayList<Item>()
     var selected: Item? = null
 
+    var statsRunning = false
+
     var searchGen = 0
     var searchCancel: AtomicBoolean? = null
     var searchRunning = false
