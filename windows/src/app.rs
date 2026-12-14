@@ -70,8 +70,8 @@ const WM_OPEN_PROGRESS: u32 = WM_APP + 1;
 const WM_OPEN_DONE: u32 = WM_APP + 2;
 const WM_SEARCH_UPDATE: u32 = WM_APP + 3;
 const WM_SEARCH_DONE: u32 = WM_APP + 4;
-const WM_DIFF_PROGRESS: u32 = WM_APP + 5;
-const WM_DIFF_DONE: u32 = WM_APP + 6;
+const WM_DIFF_PROGRESS: u32 = WM_APP + 11;
+const WM_DIFF_DONE: u32 = WM_APP + 12;
 
 const SPLITTER: i32 = 5;
 const VALUE_MAX_BYTES: usize = 2 << 20;
