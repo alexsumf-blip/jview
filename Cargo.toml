@@ -6,7 +6,7 @@ default-members = ["core", "windows"]
 
 # Версия всех частей. В релизе её заменяет метка (v1.2.3 → JVIEW_VERSION=1.2.3).
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 
 [profile.release]
 opt-level = 3
