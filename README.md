@@ -13,7 +13,35 @@
    - `JView-windows10-11` — то же для Windows 10/11 (+ консольная утилита `jview.exe`).
 3. Распаковать zip, запустить `JView.exe`. Установка не нужна.
 
+   - `JView-android` — APK для Android 5.0 и новее.
 Сборки хранятся 7 дней (потом просто запусти CI заново: Actions → CI → Run workflow).
+
+## Android
+
+Установка: скачать артефакт `JView-android`, распаковать zip, перекинуть
+`app-release.apk` на телефон и открыть. Android попросит разрешить установку
+из этого источника.
+
+Пока APK подписан временным ключом, который меняется при каждой сборке. Поэтому
+новую версию, возможно, придётся ставить после удаления старой (иначе Android
+скажет «приложение не установлено»).
+
+- Открыть: кнопка «Открыть», «Открыть с помощью → JView» в файловом менеджере
+  или «Поделиться → JView» из мессенджера/почты.
+- Нажатие на узел раскрывает или сворачивает его, нажатие на значение показывает его целиком.
+- Долгое нажатие на любой узел: окно со значением, кнопки «Копировать» и «Путь».
+- «Поиск» вверху: те же опции, что на Windows. Результаты внизу, ▲/▼ переходят
+  к предыдущему и следующему совпадению.
+- В меню: недавние файлы, кодировка, копировать путь, свернуть всё, перейти к ошибке.
+- Тёмная тема включается вместе с системной.
+
+Собрать самому: Android Studio + NDK, затем
+```
+cargo install cargo-ndk
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/app/src/main/jniLibs build --release -p jview-android
+```
+и открыть папку `android` в Android Studio (или `gradle -p android assembleRelease`).
 
 ## Программа для Windows
 
@@ -37,7 +65,7 @@
 ```
 core/      ядро на Rust: индекс, узлы, поиск, кодировки (+ консольная утилита jview)
 windows/   окно Win32 (JView.exe)
-android/   (этап 3) интерфейс на Kotlin, ядро через JNI
+android/   приложение на Kotlin (android/app) и JNI-мост к ядру (android/rust)
 ```
 
 ## Как устроено ядро
@@ -104,10 +132,6 @@ cargo +nightly build --release -p jview-win -Z build-std=std,panic_abort --targe
 Результат: `target/x86_64-win7-windows-msvc/release/JView.exe`. Он работает
 и на Windows 10/11, так что в итоге можно выпускать один exe.
 
-### Android
-
-Будет описано на этапе 3 (нужны Android Studio, NDK и `cargo-ndk`).
-
 ## Скорость (2 ядра, Linux)
 
 | Файл | Открытие | Индекс | Память |
@@ -123,7 +147,7 @@ cargo +nightly build --release -p jview-win -Z build-std=std,panic_abort --targe
 
 1. ✅ Ядро: индекс, узлы, кодировки, поиск, тесты
 2. ✅ Windows: окно, дерево, панель значения, поиск, копирование значения/пути
-3. Android: то же + «Открыть с помощью» / «Поделиться»
+3. ✅ Android: то же + «Открыть с помощью» / «Поделиться»
 4. XML
 5. Форматирование/минификация, экспорт ветки, тёмная тема, JSONPath/XPath
 6. Сборки: exe (Win7+), APK
