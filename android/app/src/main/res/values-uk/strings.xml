@@ -76,4 +76,17 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="menu_save">Зберегти як…</string>
+    <string name="menu_save_node">Зберегти вибраний вузол…</string>
+    <string name="save_title">Зберегти файл</string>
+    <string name="save_node_title">Зберегти вузол</string>
+    <string name="save_pretty">З відступами</string>
+    <string name="save_min">Стиснутий (без пробілів)</string>
+    <string name="save_asis">Як у файлі</string>
+    <string name="saving">Збереження… %1$d%%</string>
+    <string name="saved">Збережено: %1$s</string>
+    <string name="save_failed">Не вдалося зберегти: %1$s</string>
+    <string name="save_busy">Зачекайте, триває збереження</string>
+    <string name="select_node_first">Виберіть вузол у дереві</string>
+    <string name="save_to_file">Зберегти…</string>
 </resources>

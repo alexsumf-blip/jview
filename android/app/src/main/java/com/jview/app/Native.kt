@@ -1,6 +1,6 @@
 package com.jview.app
 
-/** Колбэк прогресса из Rust. phase: 0 — проверка кодировки, 1 — перекодирование, 2 — индексация, 3 — поиск. */
+/** Колбэк прогресса из Rust. phase: 0 — проверка кодировки, 1 — перекодирование, 2 — индексация, 3 — поиск, 5 — сохранение. */
 fun interface Progress {
     /** Вернуть false, чтобы отменить операцию. */
     fun onProgress(phase: Int, done: Long, total: Long): Boolean
@@ -43,4 +43,11 @@ object Native {
     @JvmStatic external fun hitCount(h: Long): Int
     @JvmStatic external fun hitOffset(h: Long, i: Int): Long
     @JvmStatic external fun hitRow(h: Long, i: Int): String
+
+    /** Сохранить документ (node = null) или узел в fd (владение переходит к ядру).
+     *  mode: 0 — с отступами, 1 — сжато, 2 — как в файле. Результат: 0 — готово, 1 — отменено.
+     *  Прогресс приходит с phase = 5. Ошибка записи — RuntimeException. */
+    @JvmStatic external fun export(h: Long, node: LongArray?, mode: Int, fd: Int, listener: Progress?): Int
+    /** Имя файла по умолчанию для сохранения. */
+    @JvmStatic external fun suggestedName(name: String, mode: Int, xml: Boolean): String
 }
