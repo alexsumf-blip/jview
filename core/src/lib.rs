@@ -5,6 +5,7 @@ pub mod export;
 pub mod format;
 pub mod i18n;
 pub mod index;
+pub mod nav;
 pub mod node;
 pub mod outline;
 pub mod search;

@@ -117,6 +117,7 @@ class MainActivity : Activity() {
         tree.setOnItemClickListener { _, _, pos, _ -> onTreeClick(pos) }
         tree.setOnItemLongClickListener { _, _, pos, _ ->
             select(pos)
+            S.visible.getOrNull(pos)?.let { S.visit(it.offset) }
             S.visible.getOrNull(pos)?.let { showValue(it) }
             true
         }
@@ -237,6 +238,10 @@ class MainActivity : Activity() {
             R.id.action_save -> chooseSave(null)
             R.id.action_save_node -> S.selected?.let { chooseSave(it.node) } ?: toast(getString(R.string.select_node_first))
             R.id.action_stats -> showStats()
+            R.id.action_bookmark -> toggleBookmark()
+            R.id.action_bookmarks -> showBookmarks()
+            R.id.action_back -> goHistory(-1)
+            R.id.action_forward -> goHistory(1)
             R.id.action_copy_path -> S.selected?.let { copy(Native.path(S.handle, it.node), getString(R.string.path_copied)) }
             R.id.action_collapse -> collapseAll()
             R.id.action_goto_error -> gotoError()
@@ -422,13 +427,18 @@ class MainActivity : Activity() {
         S.diag("Screen: ${if (current == null) "NO active screen" else "present"}")
         S.visible.addAll(S.roots)
         if (uri != null) addRecent(uri, name)
+        S.clearHistory()
+        current?.loadMarks(h)
         val a = current ?: return
         a.hideProgress()
         val main = Native.mainRoot(h)
         if (main >= 0 && S.roots.getOrNull(main)?.hasKids == true) {
             S.expandAt(main)
         }
-        if (S.visible.isNotEmpty()) a.select(maxOf(main, 0))
+        if (S.visible.isNotEmpty()) {
+            a.select(maxOf(main, 0))
+            S.visible.getOrNull(maxOf(main, 0))?.let { S.visit(it.offset) }
+        }
         if (S.roots.isEmpty()) {
             AlertDialog.Builder(a).setTitle(name)
                 .setMessage(if (S.size == 0L) R.string.file_empty else R.string.no_values)
@@ -456,6 +466,7 @@ class MainActivity : Activity() {
     private fun onTreeClick(pos: Int) {
         val it = S.visible.getOrNull(pos) ?: return
         select(pos)
+        S.visit(it.offset)
         if (it.hasKids) {
             if (it.expanded) S.collapseAt(pos) else S.expandAt(pos)
             treeAdapter.notifyDataSetChanged()
@@ -524,6 +535,7 @@ class MainActivity : Activity() {
         if (idx >= 0) {
             select(idx)
             tree.setSelection(maxOf(0, idx - 3))
+            S.visit(t.offset)
         }
     }
 
@@ -719,6 +731,98 @@ class MainActivity : Activity() {
             .setPositiveButton(R.string.copy) { _, _ -> copy(text, getString(R.string.copied)) }
             .setNegativeButton(R.string.close, null)
             .show()
+    }
+
+    // ---------------- закладки и история ----------------
+
+    /** Ключ файла для закладок: адрес (content://…), а для временных копий — ничего. */
+    private fun marksKey(): String? = S.uri?.toString()?.takeIf { !(it.startsWith("file:") && it.contains(cacheDir.absolutePath)) }
+
+    private fun loadMarksJson(): JSONObject = try {
+        JSONObject(getSharedPreferences("jview", MODE_PRIVATE).getString("bookmarks", "{}") ?: "{}")
+    } catch (_: Exception) {
+        JSONObject()
+    }
+
+    private fun saveMarksJson(o: JSONObject) {
+        getSharedPreferences("jview", MODE_PRIVATE).edit().putString("bookmarks", o.toString()).apply()
+    }
+
+    /** Закладки открытого файла; если файл изменился (другой размер) — проверяем пути. */
+    fun loadMarks(h: Long) {
+        S.marks.clear()
+        val key = marksKey() ?: return
+        val all = loadMarksJson()
+        val f = all.optJSONObject(key) ?: return
+        val list = f.optJSONArray("marks") ?: return
+        val keep = JSONArray()
+        val changed = f.optLong("size", -1) != S.size
+        for (i in 0 until list.length()) {
+            val m = list.getJSONObject(i)
+            val off = m.optLong("o", -1)
+            if (changed && Native.pathAt(h, off) != m.optString("p")) continue
+            keep.put(m)
+            S.marks.add(off)
+        }
+        if (changed) {
+            if (keep.length() == 0) all.remove(key) else all.put(key, JSONObject().put("size", S.size).put("marks", keep))
+            saveMarksJson(all)
+        }
+    }
+
+    private fun toggleBookmark() {
+        val it = S.selected
+        if (S.handle == 0L || it == null) {
+            toast(getString(R.string.select_node_first))
+            return
+        }
+        val off = it.offset
+        val key = marksKey()
+        if (off < 0 || key == null) {
+            toast(getString(R.string.cannot_bookmark))
+            return
+        }
+        val all = loadMarksJson()
+        val old = all.optJSONObject(key)?.optJSONArray("marks") ?: JSONArray()
+        val list = JSONArray()
+        var removed = false
+        for (i in 0 until old.length()) {
+            val m = old.getJSONObject(i)
+            if (m.optLong("o") == off) removed = true else list.put(m)
+        }
+        if (!removed) list.put(JSONObject().put("o", off).put("p", Native.path(S.handle, it.node)))
+        if (list.length() == 0) all.remove(key) else all.put(key, JSONObject().put("size", S.size).put("marks", list))
+        // не больше 100 файлов: старые (первые) забываем
+        while (all.length() > 100) all.remove(all.keys().next())
+        saveMarksJson(all)
+        if (removed) S.marks.remove(off) else S.marks.add(off)
+        treeAdapter.notifyDataSetChanged()
+        toast(getString(if (removed) R.string.bookmark_removed else R.string.bookmark_added))
+    }
+
+    private fun showBookmarks() {
+        val key = marksKey()
+        val list = key?.let { loadMarksJson().optJSONObject(it)?.optJSONArray("marks") }
+        if (S.handle == 0L || list == null || list.length() == 0) {
+            toast(getString(R.string.no_bookmarks))
+            return
+        }
+        val paths = (0 until list.length()).map { list.getJSONObject(it).optString("p") }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.bookmarks_title)
+            .setItems(paths.toTypedArray()) { _, i -> reveal(list.getJSONObject(i).optLong("o", -1)) }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    private fun goHistory(delta: Int) {
+        val p = S.historyPos + delta
+        if (S.handle == 0L || p < 0 || p >= S.history.size) {
+            toast(getString(if (delta < 0) R.string.nothing_back else R.string.nothing_forward))
+            return
+        }
+        S.historyPos = p
+        reveal(S.history[p])
     }
 
     // ---------------- поиск ----------------
@@ -1024,7 +1128,7 @@ class MainActivity : Activity() {
             val arrow = v.findViewById<TextView>(R.id.arrow)
             val label = v.findViewById<TextView>(R.id.label)
             arrow.text = if (!it.hasKids) "" else if (it.expanded) "▾" else "▸"
-            label.text = it.label
+            label.text = if (it.offset >= 0 && S.marks.contains(it.offset)) "★ ${it.label}" else it.label
             v.setPaddingRelative((it.depth * indent).toInt(), 0, v.paddingEnd, 0)
             v.setBackgroundColor(if (it === S.selected) colorOf(R.color.selection) else 0)
             return v

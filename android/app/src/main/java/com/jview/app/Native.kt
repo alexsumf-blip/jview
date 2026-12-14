@@ -53,4 +53,7 @@ object Native {
 
     /** Статистика по файлу (готовый текст); null — отменено. Прогресс с phase = 6. */
     @JvmStatic external fun stats(h: Long, listener: Progress?): String?
+
+    /** Путь узла, значение которого начинается в offset (пустая строка — нет такого). */
+    @JvmStatic external fun pathAt(h: Long, offset: Long): String
 }

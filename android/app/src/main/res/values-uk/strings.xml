@@ -92,4 +92,15 @@
     <string name="menu_stats">Статистика файлу</string>
     <string name="stats_progress">Статистика… %1$d%%</string>
     <string name="stats_title">Статистика: %1$s</string>
+    <string name="menu_back">← Назад</string>
+    <string name="menu_forward">Вперед →</string>
+    <string name="menu_bookmark">Закладка (додати / прибрати)</string>
+    <string name="menu_bookmarks">Закладки…</string>
+    <string name="bookmarks_title">Закладки</string>
+    <string name="bookmark_added">Закладку додано</string>
+    <string name="bookmark_removed">Закладку прибрано</string>
+    <string name="no_bookmarks">У цьому файлі немає закладок</string>
+    <string name="cannot_bookmark">Закладку можна поставити лише на значення у збереженому файлі</string>
+    <string name="nothing_back">Назад нікуди</string>
+    <string name="nothing_forward">Далі нікуди</string>
 </resources>
