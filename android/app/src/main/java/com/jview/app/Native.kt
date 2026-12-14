@@ -49,6 +49,12 @@ object Native {
      *  Возвращает число отличий; исключение — ошибка или отмена. */
     @JvmStatic external fun diff(h: Long, fd: Int, name: String, tempDir: String, listener: Progress?): Int
     @JvmStatic external fun diffSummary(h: Long): String
+    /** Проверить документ по схеме (fd — отсоединённый дескриптор файла схемы). Прогресс: phase 7.
+     *  Возвращает число проблем; исключение — ошибка схемы или отмена. */
+    @JvmStatic external fun validate(h: Long, fd: Int, listener: Progress?): Int
+    @JvmStatic external fun validateSummary(h: Long): String
+    /** {"path","message","offset"} */
+    @JvmStatic external fun problemRow(h: Long, i: Int): String
     /** {"sign","path","text","left"} */
     @JvmStatic external fun diffRow(h: Long, i: Int): String
     /** Полные значения в обоих файлах. */
