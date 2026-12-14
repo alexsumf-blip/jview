@@ -3,8 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Версию передаёт сборка релиза: -PversionName=0.2.0 -PversionCode=12
-val appVersionName = (project.findProperty("versionName") as String?) ?: "0.1-dev"
+// Версию передаёт сборка релиза: -PversionName=0.2.0 -PversionCode=12.
+// Иначе берём её из Cargo.toml в корне репозитория с пометкой «-dev».
+val cargoVersion = rootDir.parentFile.resolve("Cargo.toml").takeIf { it.exists() }?.readText()
+    ?.let { Regex("""\[workspace\.package\][^\[]*?version\s*=\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
+    ?: "0.0.0"
+val appVersionName = (project.findProperty("versionName") as String?) ?: "$cargoVersion-dev"
 val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
 // Постоянный ключ подписи (из секретов GitHub); без него — отладочный.
 val releaseKeystore = System.getenv("ANDROID_KEYSTORE_FILE")

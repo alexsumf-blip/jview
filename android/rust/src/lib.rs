@@ -237,6 +237,11 @@ pub extern "system" fn Java_com_jview_app_Native_info<'l>(mut env: JNIEnv<'l>, _
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_version<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jstring {
+    ret_str(&mut env, jview_core::version())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_jview_app_Native_encodings<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jstring {
     ret_str(&mut env, &jview_core::encoding::COMMON_LABELS.join("\n"))
 }

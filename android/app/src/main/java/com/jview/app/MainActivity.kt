@@ -83,6 +83,7 @@ class MainActivity : Activity() {
         tree = findViewById(R.id.tree)
         empty = findViewById(R.id.empty)
         recentList = findViewById(R.id.recent)
+        findViewById<TextView>(R.id.version).text = "JView ${appVersion()}"
         recentTitle = findViewById(R.id.recent_title)
         searchBar = findViewById(R.id.search_bar)
         searchEdit = findViewById(R.id.search_edit)
@@ -613,13 +614,15 @@ class MainActivity : Activity() {
 
     private fun about() {
         AlertDialog.Builder(this)
-            .setTitle("JView")
+            .setTitle("JView ${appVersion()}")
             .setMessage(
                 "Просмотрщик огромных JSON-файлов.\n\n" +
                     "• Нажатие на узел — раскрыть/свернуть, на значение — показать целиком.\n" +
                     "• Долгое нажатие — значение, копирование, путь.\n" +
                     "• Поиск: кнопка «Поиск» вверху.\n" +
-                    "• Файлы можно открывать из файлового менеджера («Открыть с помощью») и через «Поделиться»."
+                    "• Файлы можно открывать из файлового менеджера («Открыть с помощью») и через «Поделиться».\n\n" +
+                    "Версия приложения: ${appVersion()}\nВерсия ядра: ${Native.version()}\n\n" +
+                    "https://github.com/alexsumf-blip/jview"
             )
             .setPositiveButton("OK", null)
             .show()
@@ -660,6 +663,13 @@ class MainActivity : Activity() {
 
     private fun hideProgress() {
         progress.visibility = View.GONE
+    }
+
+    /** Версия из сведений о пакете (то же, что видно в настройках Android). */
+    private fun appVersion(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: Native.version()
+    } catch (_: Exception) {
+        Native.version()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()

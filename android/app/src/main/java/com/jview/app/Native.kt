@@ -20,6 +20,8 @@ object Native {
     @JvmStatic external fun close(h: Long)
     @JvmStatic external fun info(h: Long): String
     @JvmStatic external fun encodings(): String
+    /** Версия ядра (совпадает с версией релиза). */
+    @JvmStatic external fun version(): String
 
     @JvmStatic external fun top(h: Long): String
     @JvmStatic external fun expand(h: Long, node: LongArray): String

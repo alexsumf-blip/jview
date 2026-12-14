@@ -135,7 +135,11 @@ fn main() {
             eprintln!("  пути для 10 совпадений за {:.3} мс", t.elapsed().as_secs_f64() * 1000.0);
         }
         Some("gen") => generate(&a[2], a[3].parse().unwrap(), a.get(4).map(|s| s.as_str()).unwrap_or("records")),
-        _ => eprintln!("команды: info | ls | find | gen (см. исходник)"),
+        Some("--version") | Some("-V") | Some("version") => println!("jview {}", jview_core::version()),
+        _ => eprintln!(
+            "jview {} — консольная утилита JView\n\n  jview info ФАЙЛ\n  jview ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson]\n  jview --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке",
+            jview_core::version()
+        ),
     }
 }
 

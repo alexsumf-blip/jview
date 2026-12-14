@@ -4,6 +4,10 @@ members = ["core", "windows", "android/rust"]
 # Android-мост собирается только через cargo-ndk (-p jview-android).
 default-members = ["core", "windows"]
 
+# Версия всех частей. В релизе её заменяет метка (v1.2.3 → JVIEW_VERSION=1.2.3).
+[workspace.package]
+version = "0.1.0"
+
 [profile.release]
 opt-level = 3
 lto = true

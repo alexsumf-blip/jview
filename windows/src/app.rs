@@ -258,7 +258,7 @@ pub fn run() {
         a.results_h.set(a.s(200));
         APP.with(|x| *x.borrow_mut() = Some(a.clone()));
 
-        let title = wide("JView");
+        let title = wide(&format!("JView {}", jview_core::version()));
         let hwnd = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             class.as_ptr(),
@@ -723,7 +723,7 @@ fn on_open_done(a: &Rc<App>) {
             let doc = Arc::new(doc);
             *a.doc.borrow_mut() = Some(doc.clone());
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            unsafe { set_text(a.hwnd.get(), &format!("{name} — JView")) };
+            unsafe { set_text(a.hwnd.get(), &format!("{name} — JView {}", jview_core::version())) };
             remember_recent(a, &path);
             let v = doc.view();
             let top = outline::top_level(&v);
@@ -1235,7 +1235,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     CMD_ABOUT => message(
                         &a,
-                        "JView — просмотрщик огромных JSON-файлов.\n\nДерево, поиск, кодировки, файлы в несколько гигабайт.\nCtrl+O — открыть, Ctrl+F — поиск, F3 — следующее совпадение.",
+                        &format!(
+                            "JView {}\n\nПросмотрщик огромных JSON-файлов.\nДерево, поиск, кодировки, файлы в несколько гигабайт.\n\nCtrl+O — открыть, Ctrl+F — поиск, F3 — следующее совпадение.\n\nhttps://github.com/alexsumf-blip/jview",
+                            jview_core::version()
+                        ),
                         MB_ICONINFORMATION,
                     ),
                     CMD_ENC_AUTO => {

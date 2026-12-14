@@ -14,6 +14,15 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 pub use index::{CKind, Index, ParseError};
+
+/// Версия программы: в релизе — из метки (переменная JVIEW_VERSION при сборке),
+/// иначе — из Cargo.toml с пометкой «-dev».
+pub fn version() -> &'static str {
+    match option_env!("JVIEW_VERSION") {
+        Some(v) if !v.is_empty() => v,
+        _ => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+    }
+}
 pub use node::{Child, ContainerInfo, HitPlace, Location, Span, ValueKind, View};
 pub use search::{Hit, Scope, SearchEnd, SearchOptions};
 

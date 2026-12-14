@@ -22,6 +22,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Номер версии из метки
+        shell: bash
+        run: echo "JVIEW_VERSION=${TAG#v}" >> "$GITHUB_ENV"
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       - name: Тесты и обычная сборка (Windows 10/11)
         run: |
@@ -57,6 +60,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Номер версии из метки
+        shell: bash
+        run: echo "JVIEW_VERSION=${TAG#v}" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -89,7 +95,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle -p android assembleRelease -PversionName="${TAG#v}" -PversionCode="${{ github.run_number }}"
+          gradle -p android assembleRelease -PversionName="$JVIEW_VERSION" -PversionCode="${{ github.run_number }}"
           mkdir dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/JView-$TAG-android.apk"
       - uses: actions/upload-artifact@v4
