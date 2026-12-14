@@ -223,6 +223,7 @@ class MainActivity : Activity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.main, menu)
+        menu.findItem(R.id.action_decode_unicode)?.isChecked = Settings.decodeUnicode(this)
         return true
     }
 
@@ -237,6 +238,11 @@ class MainActivity : Activity() {
             R.id.action_goto_error -> gotoError()
             R.id.action_language -> chooseLanguage()
             R.id.action_theme -> chooseTheme()
+            R.id.action_decode_unicode -> {
+                val on = !Settings.decodeUnicode(this)
+                Settings.setDecodeUnicode(this, on)
+                item.isChecked = on
+            }
             R.id.action_about -> about()
             else -> return super.onOptionsItemSelected(item)
         }
@@ -527,7 +533,7 @@ class MainActivity : Activity() {
         if (S.handle == 0L) return
         val h = S.handle
         val path = Native.path(h, it.node)
-        val text = Native.value(h, it.node, VALUE_MAX)
+        val text = Native.value(h, it.node, VALUE_MAX, Settings.decodeUnicode(this))
         val pad = (12 * resources.displayMetrics.density).toInt()
         val tv = TextView(this).apply {
             this.text = text

@@ -480,7 +480,7 @@ pub(crate) fn locate(v: &View, off: u64) -> Location {
 
 /// Раскодировать сущности XML (&lt; &amp; &#123; &#x1F; ...). Не больше `max_chars` символов.
 pub fn unescape(s: &[u8], max_chars: usize) -> (String, bool) {
-    let mut out = String::with_capacity(s.len().min(max_chars * 4));
+    let mut out = String::with_capacity(s.len().min(max_chars.saturating_mul(4)));
     let text = String::from_utf8_lossy(s);
     let mut chars = 0usize;
     let mut rest: &str = &text;

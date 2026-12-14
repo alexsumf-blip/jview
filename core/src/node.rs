@@ -410,7 +410,7 @@ impl<'a> Iterator for ChildIter<'a> {
 
 /// Раскодирует тело JSON-строки (без кавычек).
 pub fn unescape(inner: &[u8], max_chars: usize) -> (String, bool) {
-    let mut out: Vec<u8> = Vec::with_capacity(inner.len().min(max_chars * 4 + 4));
+    let mut out: Vec<u8> = Vec::with_capacity(inner.len().min(max_chars.saturating_mul(4).saturating_add(4)));
     let mut chars = 0usize;
     let mut i = 0usize;
     let n = inner.len();
