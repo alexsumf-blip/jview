@@ -3,6 +3,7 @@
 //!   jview-cli ls FILE [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]
 //!   jview-cli find FILE ТЕКСТ [-i] [-r] [-w] [--keys|--values] [--max N]
 //!   jview-cli gen FILE МЕГАБАЙТ [records|tiny|ndjson|xml]
+//!   jview-cli csv FILE ВЫХОД [ПУТЬ 0/5/2] [--semicolon]
 
 use jview_core::*;
 use jview_core::tr;
@@ -145,6 +146,43 @@ fn main() {
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             eprintln!("{}", tr!("  шляхи для 10 збігів за {ms:.3} мс", "  пути для 10 совпадений за {ms:.3} мс", "  paths for 10 hits in {ms:.3} ms"));
         }
+        Some("csv") => {
+            // jview-cli csv ФАЙЛ ВЫХОД [ПУТЬ 0/5/2] [--semicolon]
+            let doc = open(&a[2], enc);
+            let v = doc.view();
+            let semi = a.iter().any(|x| x == "--semicolon");
+            let path = a.get(4).filter(|p| !p.starts_with("--") && !p.is_empty() && *p != "-");
+            let table = match path {
+                None => jview_core::table::Table::for_document(&v).or_else(|| {
+                    let top = outline::top_level(&v);
+                    top.first().and_then(|n| jview_core::table::Table::for_node(&v, n))
+                }),
+                Some(p) => {
+                    let mut list = outline::top_level(&v);
+                    let mut node = None;
+                    for step in p.split('/') {
+                        let i: usize = step.parse().unwrap();
+                        let n = list.get(i).cloned().unwrap_or_else(|| {
+                            eprintln!("{}", tr!("немає такого елемента: {i}", "нет такого элемента: {i}", "no such child: {i}"));
+                            std::process::exit(1)
+                        });
+                        list = outline::expand(&v, &n);
+                        node = Some(n);
+                    }
+                    jview_core::table::Table::for_node(&v, &node.unwrap())
+                }
+            };
+            let Some(t) = table else {
+                eprintln!("{}", tr!("це не схоже на таблицю", "это не похоже на таблицу", "this does not look like a table"));
+                std::process::exit(1)
+            };
+            eprintln!("{}", t.describe());
+            let mut f = std::fs::File::create(&a[3]).unwrap();
+            let tm = Instant::now();
+            t.export_csv(&v, if semi { b';' } else { b',' }, semi, &mut f, &mut |_, _| true).unwrap();
+            let secs = tm.elapsed().as_secs_f64();
+            eprintln!("{}", tr!("збережено за {secs:.2} с", "сохранено за {secs:.2} с", "saved in {secs:.2} s"));
+        }
         Some("gen") => generate(&a[2], a[3].parse().unwrap(), a.get(4).map(|s| s.as_str()).unwrap_or("records")),
         Some("--version") | Some("-V") | Some("version") => println!("jview-cli {}", jview_core::version()),
         _ => {
@@ -152,9 +190,9 @@ fn main() {
             eprintln!(
                 "{}",
                 tr!(
-                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
+                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli csv ФАЙЛ ВИХІД [ШЛЯХ 0/5/2] [--semicolon]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli csv ФАЙЛ ВЫХОД [ПУТЬ 0/5/2] [--semicolon]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli csv FILE OUT [PATH 0/5/2] [--semicolon]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
                 )
             );
         }

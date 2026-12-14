@@ -75,4 +75,13 @@
     <string name="size_mb">%1$.1f MB</string>
     <string name="size_kb">%1$.1f KB</string>
     <string name="size_b">%1$d B</string>
+    <string name="menu_table">Table and CSV…</string>
+    <string name="table_title">Table</string>
+    <string name="table_not_applicable">Select an array in the tree (for example, a list of records) or an XML element with repeated child elements.</string>
+    <string name="table_rows">Table: %1$d rows × %2$d columns</string>
+    <string name="csv_export">Export to CSV</string>
+    <string name="csv_excel">CSV for Excel (; separator)</string>
+    <string name="csv_comma">CSV (, separator)</string>
+    <string name="csv_saved">CSV saved: %1$s</string>
+    <string name="csv_failed">Could not save CSV: %1$s</string>
 </resources>

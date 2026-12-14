@@ -75,4 +75,13 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="menu_table">Таблица и CSV…</string>
+    <string name="table_title">Таблица</string>
+    <string name="table_not_applicable">Выберите в дереве массив (например, список записей) или элемент XML с повторяющимися дочерними элементами.</string>
+    <string name="table_rows">Таблица: %1$d строк × %2$d колонок</string>
+    <string name="csv_export">Экспорт в CSV</string>
+    <string name="csv_excel">CSV для Excel (разделитель ;)</string>
+    <string name="csv_comma">CSV (разделитель ,)</string>
+    <string name="csv_saved">CSV сохранён: %1$s</string>
+    <string name="csv_failed">Не удалось сохранить CSV: %1$s</string>
 </resources>

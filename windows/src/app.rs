@@ -2,6 +2,8 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::theme::{self, dark};
+
+mod tablewin;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
@@ -54,6 +56,7 @@ const CMD_NEXT: u16 = 1021;
 const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
 const CMD_ABOUT: u16 = 1030;
+const CMD_TABLE: u16 = 1070;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -385,6 +388,7 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F3, cmd: CMD_PREV },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'C' as u16, cmd: CMD_COPY_VALUE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'C' as u16, cmd: CMD_COPY_PATH },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'T' as u16, cmd: CMD_TABLE },
         ];
         let haccel = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
@@ -842,6 +846,8 @@ unsafe fn build_menu(a: &App) {
         let view = CreatePopupMenu();
         add(view, CMD_WRAP, &tr!("&Перенесення рядків у значенні", "&Перенос строк в значении", "&Wrap lines in value"));
         sep(view);
+        add(view, CMD_TABLE, &tr!("&Таблиця (і експорт у CSV)…\tCtrl+T", "&Таблица (и экспорт в CSV)…\tCtrl+T", "&Table (and CSV export)…\tCtrl+T"));
+        sep(view);
         let lang = CreatePopupMenu();
         add(lang, CMD_LANG_AUTO, &tr!("Як у системі", "Как в системе", "System default"));
         sep(lang);
@@ -1052,6 +1058,7 @@ fn open_path(a: &Rc<App>, path: PathBuf) {
 }
 
 fn clear_document(a: &App) {
+    tablewin::close_table();
     *a.doc.borrow_mut() = None;
     unsafe {
         send(a.tree.get(), TVM_DELETEITEM, 0, TVI_ROOT);
@@ -1380,6 +1387,7 @@ unsafe fn tree_context_menu(a: &App) {
             (CMD_COPY_VALUE, tr!("Копіювати значення", "Копировать значение", "Copy value")),
             (CMD_COPY_PATH, tr!("Копіювати шлях", "Копировать путь", "Copy path")),
             (CMD_COPY_KEY, tr!("Копіювати ключ", "Копировать ключ", "Copy key")),
+            (CMD_TABLE, tr!("Показати таблицею…", "Показать таблицей…", "Show as table…")),
         ] {
             let w = wide(&t);
             AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
@@ -1690,6 +1698,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         SetFocus(a.search.get());
                         send(a.search.get(), EM_SETSEL, 0, -1);
                     }
+                    CMD_TABLE => tablewin::open_table(&a),
                     CMD_NEXT => step_result(&a, 1),
                     CMD_PREV => step_result(&a, -1),
                     CMD_GOTO_ERROR => {
