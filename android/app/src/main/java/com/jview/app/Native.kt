@@ -36,6 +36,14 @@ object Native {
     @JvmStatic external fun describe(h: Long, node: LongArray): String
     @JvmStatic external fun key(h: Long, node: LongArray): String
     @JvmStatic external fun positions(h: Long, offset: Long): LongArray
+    /** Сравнить документ h с файлом fd (отсоединённый). Прогресс: phase 0 — открытие, 1 — сравнение.
+     *  Возвращает число отличий; исключение — ошибка или отмена. */
+    @JvmStatic external fun diff(h: Long, fd: Int, name: String, tempDir: String, listener: Progress?): Int
+    @JvmStatic external fun diffSummary(h: Long): String
+    /** {"sign","path","text","left"} */
+    @JvmStatic external fun diffRow(h: Long, i: Int): String
+    /** Полные значения в обоих файлах. */
+    @JvmStatic external fun diffDetail(h: Long, i: Int, max: Int): String
 
     /** flags: 1 — regex, 2 — регистр, 4 — слово. scope: 0 — везде, 1 — ключи, 2 — значения.
      *  Результат: 0 — готово, 1 — лимит, 2 — отменено. Ошибка запроса — RuntimeException. */

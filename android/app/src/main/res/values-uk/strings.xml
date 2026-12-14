@@ -75,4 +75,10 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="menu_diff">Порівняти з іншим файлом…</string>
+    <string name="menu_diff_other">Інший файл…</string>
+    <string name="diff_open_first">Спочатку відкрийте перший файл</string>
+    <string name="diff_running">Порівняння… %1$d%%</string>
+    <string name="diff_same">Файли однакові за змістом</string>
+    <string name="diff_back">До списку</string>
 </resources>

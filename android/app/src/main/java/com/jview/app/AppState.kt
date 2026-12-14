@@ -24,6 +24,8 @@ object AppState {
     var name = ""
     var encoding: String? = null
     var busy = false
+    /** Число отличий последнего сравнения (-1 — сравнения не было). */
+    var diffCount = -1
     /** Диагностика последнего открытия (видна в «О программе»). */
     val diag = StringBuilder()
     fun diag(line: String) {
