@@ -76,6 +76,12 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="menu_diff">Сравнить с другим файлом…</string>
+    <string name="menu_diff_other">Другой файл…</string>
+    <string name="diff_open_first">Сначала откройте первый файл</string>
+    <string name="diff_running">Сравнение… %1$d%%</string>
+    <string name="diff_same">Файлы одинаковы по содержимому</string>
+    <string name="diff_back">К списку</string>
     <string name="menu_watch">Следить за файлом (tail -f)</string>
     <string name="watch_unavailable">Файл получен как копия, следить за изменениями нельзя</string>
     <string name="phase_unpack">Распаковка</string>

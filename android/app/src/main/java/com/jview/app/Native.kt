@@ -45,6 +45,14 @@ object Native {
     @JvmStatic external fun nodeOffset(h: Long, node: LongArray): Long
     /** Изменился ли файл (fd — свежий дескриптор, не закрывается): 0 нет, 1 дописан, 2 перезаписан, 3 недоступен. */
     @JvmStatic external fun changed(h: Long, fd: Int): Int
+    /** Сравнить документ h с файлом fd (отсоединённый). Прогресс: phase 0 — открытие, 1 — сравнение.
+     *  Возвращает число отличий; исключение — ошибка или отмена. */
+    @JvmStatic external fun diff(h: Long, fd: Int, name: String, tempDir: String, listener: Progress?): Int
+    @JvmStatic external fun diffSummary(h: Long): String
+    /** {"sign","path","text","left"} */
+    @JvmStatic external fun diffRow(h: Long, i: Int): String
+    /** Полные значения в обоих файлах. */
+    @JvmStatic external fun diffDetail(h: Long, i: Int, max: Int): String
 
     /** flags: 1 — regex, 2 — регистр, 4 — слово. scope: 0 — везде, 1 — ключи, 2 — значения, 3 — запрос JSONPath (JSON) / XPath (XML).
      *  Результат: 0 — готово, 1 — лимит, 2 — отменено. Ошибка запроса — RuntimeException. */

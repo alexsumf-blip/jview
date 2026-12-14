@@ -76,6 +76,12 @@
     <string name="size_mb">%1$.1f MB</string>
     <string name="size_kb">%1$.1f KB</string>
     <string name="size_b">%1$d B</string>
+    <string name="menu_diff">Compare with another file…</string>
+    <string name="menu_diff_other">Another file…</string>
+    <string name="diff_open_first">Open the first file first</string>
+    <string name="diff_running">Comparing… %1$d%%</string>
+    <string name="diff_same">The files have the same content</string>
+    <string name="diff_back">Back to list</string>
     <string name="menu_watch">Follow file (tail -f)</string>
     <string name="watch_unavailable">This file was received as a copy, so changes can\'t be followed</string>
     <string name="phase_unpack">Unpacking</string>

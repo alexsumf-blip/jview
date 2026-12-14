@@ -42,6 +42,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_OPEN = 1
+        private const val REQ_DIFF = 7
         private const val REQ_SAVE = 2
         private const val REQ_CSV = 3
         private const val MAX_HITS = 1_000_000
@@ -292,6 +293,7 @@ class MainActivity : Activity() {
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_search -> toggleSearchBar()
+            R.id.action_diff -> if (S.diffCount > 0) showDiffs() else pickDiffFile()
             R.id.action_open -> pickFile()
             R.id.action_recent -> showRecentDialog()
             R.id.action_encoding -> chooseEncoding()
@@ -346,6 +348,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_DIFF && resultCode == RESULT_OK) {
+            data?.data?.let { compareWith(it) }
+            return
+        }
         if (requestCode == REQ_SAVE) {
             val uri = data?.data
             if (resultCode == RESULT_OK && uri != null) saveTo(uri)
@@ -364,6 +370,117 @@ class MainActivity : Activity() {
             }
             openUri(uri)
         }
+    }
+
+    // ---------------- сравнение ----------------
+
+    private fun pickDiffFile() {
+        if (S.handle == 0L) {
+            toast(getString(R.string.diff_open_first))
+            return
+        }
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_DIFF)
+        } catch (e: Exception) {
+            toast(getString(R.string.no_file_picker, e.message ?: ""))
+        }
+    }
+
+    private fun compareWith(uri: Uri) {
+        if (S.busy || S.handle == 0L) return
+        val name = displayName(uri)
+        val pfd = try {
+            contentResolver.openFileDescriptor(uri, "r")
+        } catch (e: Exception) {
+            toast(getString(R.string.cannot_open_msg, e.message ?: ""))
+            null
+        } ?: return
+        val h = S.handle
+        S.busy = true
+        status.text = getString(R.string.diff_running, 0)
+        showProgress(0)
+        val temp = cacheDir.absolutePath
+        S.exec.execute {
+            try {
+                val fd = if (pfd.statSize < 0) copyToCache(pfd) else pfd.detachFd()
+                val n = Native.diff(h, fd, name, temp, Progress { ph, d, t ->
+                    val pm = (if (t > 0) d * 500 / t else 0).toInt() + if (ph == 1) 500 else 0
+                    ui.post { current?.let { it.showProgress(pm); it.status.text = it.getString(R.string.diff_running, pm / 10) } }
+                    true
+                })
+                ui.post {
+                    S.busy = false
+                    S.diffCount = n
+                    current?.let {
+                        it.hideProgress()
+                        it.status.text = "$name: ${Native.diffSummary(h)}"
+                        if (n == 0) it.toast(it.getString(R.string.diff_same))
+                        else it.showDiffs()
+                    }
+                }
+            } catch (e: Throwable) {
+                ui.post {
+                    S.busy = false
+                    current?.let {
+                        it.hideProgress()
+                        it.refreshAll()
+                        AlertDialog.Builder(it).setTitle(R.string.menu_diff)
+                            .setMessage("$name\n\n${e.message ?: e}").setPositiveButton(R.string.ok, null).show()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Список отличий; нажатие — перейти к узлу и показать «было / стало». */
+    private fun showDiffs() {
+        val h = S.handle
+        if (h == 0L || S.diffCount <= 0) return
+        val rows = HashMap<Int, JSONObject>()
+        fun row(i: Int) = rows.getOrPut(i) { JSONObject(Native.diffRow(h, i)) }
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = S.diffCount
+            override fun getItem(position: Int): Any = position
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = (convertView as? TextView) ?: TextView(this@MainActivity).apply {
+                    setPadding(32, 16, 32, 16)
+                    maxLines = 3
+                }
+                val r = row(position)
+                v.text = "${r.optString("sign")} ${r.optString("path")}\n${r.optString("text")}"
+                return v
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(Native.diffSummary(h))
+            .setAdapter(adapter) { _, i ->
+                reveal(row(i).optLong("left", -1))
+                showDiffDetail(i)
+            }
+            .setNeutralButton(R.string.menu_diff_other) { _, _ -> pickDiffFile() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showDiffDetail(i: Int) {
+        val text = Native.diffDetail(S.handle, i, VALUE_MAX)
+        val tv = TextView(this).apply {
+            setTextIsSelectable(true)
+            typeface = Typeface.MONOSPACE
+            setPadding(32, 16, 32, 16)
+            this.text = text
+        }
+        AlertDialog.Builder(this)
+            .setView(ScrollView(this).apply { addView(tv) })
+            .setPositiveButton(R.string.diff_back) { _, _ -> showDiffs() }
+            .setNegativeButton(R.string.ok, null)
+            .show()
     }
 
     private fun displayName(uri: Uri): String {
@@ -594,6 +711,7 @@ class MainActivity : Activity() {
 
     private fun closeDocument() {
         cancelSearch()
+        S.diffCount = -1
         val old = S.handle
         S.handle = 0
         S.clearTree()

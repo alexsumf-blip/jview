@@ -8,6 +8,7 @@ use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
 use jview_core::encoding::COMMON_LABELS;
+use jview_core::diff::{self, Diff, DiffKind, DiffResult};
 use jview_core::export::{self, ExportMode};
 use jview_core::nav::{self, Bookmarks, History};
 use jview_core::{search, Document, HitPlace, OpenError, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
@@ -59,6 +60,7 @@ const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
 const CMD_DECODE_UNICODE: u16 = 1024;
 const CMD_ABOUT: u16 = 1030;
+const CMD_DIFF: u16 = 1031;
 const CMD_WATCH: u16 = 1080;
 const CMD_SAVE_DOC: u16 = 1040;
 const CMD_SAVE_NODE: u16 = 1041;
@@ -83,6 +85,8 @@ const WM_OPEN_PROGRESS: u32 = WM_APP + 1;
 const WM_OPEN_DONE: u32 = WM_APP + 2;
 const WM_SEARCH_UPDATE: u32 = WM_APP + 3;
 const WM_SEARCH_DONE: u32 = WM_APP + 4;
+const WM_DIFF_PROGRESS: u32 = WM_APP + 11;
+const WM_DIFF_DONE: u32 = WM_APP + 12;
 const TIMER_WATCH: usize = 1;
 const WM_SAVE_PROGRESS: u32 = WM_APP + 5;
 const WM_SAVE_DONE: u32 = WM_APP + 6;
@@ -158,6 +162,15 @@ enum AfterOpen {
     End,
 }
 
+/// Результат сравнения: показывается в нижнем списке вместо результатов поиска.
+struct DiffView {
+    right: Arc<Document>,
+    right_name: String,
+    diffs: Vec<Diff>,
+}
+
+type DiffJob = Arc<Mutex<Option<Result<(Document, DiffResult), String>>>>;
+
 struct App {
     hwnd: Cell<HWND>,
     tree: Cell<HWND>,
@@ -220,6 +233,11 @@ struct App {
     br_panel: Cell<HBRUSH>,
     br_hot: Cell<HBRUSH>,
     status_texts: RefCell<Vec<String>>,
+
+    diff: RefCell<Option<DiffView>>,
+    diff_job: DiffJob,
+    diff_cancel: RefCell<Option<Arc<AtomicBool>>>,
+    diff_path: RefCell<PathBuf>,
     /// Идёт сохранение в файл; результат фоновой записи.
     saving: Cell<bool>,
     save_result: Arc<Mutex<Option<(PathBuf, Result<bool, String>)>>>,
@@ -391,6 +409,10 @@ pub fn run() {
             search_gen: Cell::new(0),
             search_progress: Arc::new(Mutex::new((0, 0))),
             search_end: Arc::new(Mutex::new(None)),
+            diff: RefCell::new(None),
+            diff_job: Arc::new(Mutex::new(None)),
+            diff_cancel: RefCell::new(None),
+            diff_path: RefCell::new(PathBuf::new()),
             settings: RefCell::new(load_settings()),
             dark: Cell::new(false),
             br_bg: Cell::new(std::ptr::null_mut()),
@@ -443,6 +465,7 @@ pub fn run() {
         let accels = [
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'O' as u16, cmd: CMD_OPEN },
             ACCEL { fVirt: FVIRTKEY, key: VK_F5, cmd: CMD_REOPEN },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'D' as u16, cmd: CMD_DIFF },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'L' as u16, cmd: CMD_WATCH },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'F' as u16, cmd: CMD_FIND },
             ACCEL { fVirt: FVIRTKEY, key: VK_F3, cmd: CMD_NEXT },
@@ -879,6 +902,7 @@ unsafe fn build_menu(a: &App) {
         let file = CreatePopupMenu();
         add(file, CMD_OPEN, &tr!("&Відкрити…\tCtrl+O", "&Открыть…\tCtrl+O", "&Open…\tCtrl+O"));
         add(file, CMD_REOPEN, &tr!("Відкрити &знову\tF5", "Открыть &заново\tF5", "&Reopen\tF5"));
+        add(file, CMD_DIFF, &tr!("&Порівняти з іншим файлом…\tCtrl+Shift+D", "&Сравнить с другим файлом…\tCtrl+Shift+D", "&Compare with another file…\tCtrl+Shift+D"));
         let recent = CreatePopupMenu();
         popup(file, recent, &tr!("&Нещодавні файли", "&Недавние файлы", "Recent &files"));
         a.menu_recent.set(recent);
@@ -1164,6 +1188,7 @@ fn clear_document(a: &App) {
         set_text(a.value.get(), "");
     }
     a.nodes.borrow_mut().clear();
+    *a.diff.borrow_mut() = None;
     a.hits.lock().unwrap().clear();
     a.hit_cache.borrow_mut().clear();
     unsafe { send(a.results.get(), LVM_SETITEMCOUNT, 0, 0) };
@@ -1204,7 +1229,7 @@ fn refresh_status(a: &App) {
         Some(doc) => {
             file_status(a, &doc);
             unsafe { on_selchanged(a) };
-            if a.show_results.get() && a.search_cancel.borrow().is_none() {
+            if a.show_results.get() && a.search_cancel.borrow().is_none() && a.diff.borrow().is_none() {
                 on_search_update(a, true);
             }
         }
@@ -2022,6 +2047,9 @@ fn stop_search(a: &App) {
     if let Some(c) = a.search_cancel.borrow_mut().take() {
         c.store(true, Ordering::Relaxed);
     }
+    if let Some(c) = a.diff_cancel.borrow_mut().take() {
+        c.store(true, Ordering::Relaxed);
+    }
     unsafe { EnableWindow(a.btn_stop.get(), 0) };
 }
 
@@ -2052,6 +2080,7 @@ fn start_search(a: &Rc<App>) {
         return;
     }
     stop_search(a);
+    *a.diff.borrow_mut() = None;
     a.hits.lock().unwrap().clear();
     a.hit_cache.borrow_mut().clear();
     *a.search_end.lock().unwrap() = None;
@@ -2122,6 +2151,17 @@ fn hit_texts(a: &App, i: usize) -> Option<(*mut u16, *mut u16)> {
     let doc = a.doc()?;
     let mut cache = a.hit_cache.borrow_mut();
     if !cache.contains_key(&i) {
+        if let Some(dv) = a.diff.borrow().as_ref() {
+            let d = dv.diffs.get(i)?;
+            let what = match d.kind {
+                DiffKind::Added => d.right_text.clone(),
+                DiffKind::Removed => d.left_text.clone(),
+                DiffKind::Changed => format!("{}  →  {}", d.left_text, d.right_text),
+            };
+            cache.insert(i, (wide(&format!("{} {}", diff::sign(d.kind), d.path)), wide(&what.replace(['\r', '\n'], " "))));
+            let e = cache.get_mut(&i)?;
+            return Some((e.0.as_mut_ptr(), e.1.as_mut_ptr()));
+        }
         let hit = a.hits.lock().unwrap().get(i).cloned()?;
         let v = doc.view();
         let loc = hit.location.clone().unwrap_or_else(|| v.locate(hit.offset));
@@ -2152,13 +2192,126 @@ fn select_result(a: &App, i: usize) {
 }
 
 fn step_result(a: &App, delta: isize) {
-    let n = a.hits.lock().unwrap().len() as isize;
+    let n = match a.diff.borrow().as_ref() {
+        Some(dv) => dv.diffs.len() as isize,
+        None => a.hits.lock().unwrap().len() as isize,
+    };
     if n == 0 {
         return;
     }
     let cur = unsafe { send(a.results.get(), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) };
     let next = if cur < 0 { 0 } else { (cur + delta).rem_euclid(n) };
     select_result(a, next as usize);
+}
+
+// ---------- сравнение двух файлов ----------
+
+fn start_diff(a: &Rc<App>) {
+    let Some(left) = a.doc() else {
+        message(a, &tr!("Спочатку відкрийте перший файл", "Сначала откройте первый файл", "Open the first file first"), MB_ICONINFORMATION);
+        return;
+    };
+    let Some(path) = (unsafe { choose_file(a) }) else { return };
+    stop_search(a);
+    *a.diff_path.borrow_mut() = path.clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    *a.diff_cancel.borrow_mut() = Some(cancel.clone());
+    unsafe { EnableWindow(a.btn_stop.get(), 1) };
+    let job = a.diff_job.clone();
+    let enc = a.enc_override.borrow().clone();
+    let hwnd = a.hwnd.get() as isize;
+    a.set_status(2, &tr!("Порівняння…", "Сравнение…", "Comparing…"));
+    std::thread::spawn(move || {
+        let mut last = u64::MAX;
+        // открытие второго файла — первая половина прогресса, сравнение — вторая
+        let mut post = |pm: u64| {
+            if pm / 10 != last / 10 {
+                last = pm;
+                unsafe { PostMessageW(hwnd as HWND, WM_DIFF_PROGRESS, pm as usize, 0) };
+            }
+            !cancel.load(Ordering::Relaxed)
+        };
+        let r = (|| {
+            let right = Document::open(&path, &OpenOptions { encoding: enc, ..Default::default() }, &mut |_, d, t| post(if t > 0 { d * 500 / t } else { 0 }))
+                .map_err(|e| e.to_string())?;
+            let res = diff::diff(&left.view(), &right.view(), &diff::DiffOptions::default(), &mut |d, t| post(500 + if t > 0 { d * 500 / t } else { 0 }))
+                .map_err(|_| tr!("зупинено", "остановлено", "stopped"))?;
+            Ok((right, res))
+        })();
+        *job.lock().unwrap() = Some(r);
+        unsafe { PostMessageW(hwnd as HWND, WM_DIFF_DONE, 0, 0) };
+    });
+}
+
+fn on_diff_done(a: &App) {
+    let Some(r) = a.diff_job.lock().unwrap().take() else { return };
+    *a.diff_cancel.borrow_mut() = None;
+    unsafe { EnableWindow(a.btn_stop.get(), 0) };
+    let path = a.diff_path.borrow().clone();
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    match r {
+        Err(e) => {
+            a.set_status(2, &tr!("Порівняння: {e}", "Сравнение: {e}", "Compare: {e}"));
+            if a.diff.borrow().is_none() && !a.show_results.get() {
+                let shown = path.display();
+                message(a, &tr!("Не вдалося порівняти з\n{shown}\n\n{e}", "Не удалось сравнить с\n{shown}\n\n{e}", "Could not compare with\n{shown}\n\n{e}"), MB_ICONERROR);
+            }
+        }
+        Ok((right, res)) => {
+            let summary = diff::summary(&res);
+            a.set_status(2, &format!("{name}: {summary}"));
+            let n = res.diffs.len();
+            a.hits.lock().unwrap().clear();
+            a.hit_cache.borrow_mut().clear();
+            *a.diff.borrow_mut() = Some(DiffView { right: Arc::new(right), right_name: name.clone(), diffs: res.diffs });
+            a.show_results.set(n > 0);
+            unsafe {
+                send(a.results.get(), LVM_SETITEMCOUNT, n, 0);
+                layout(a);
+            }
+            if n > 0 {
+                select_result(a, 0);
+            } else {
+                message(a, &tr!("Файли однакові за змістом:\n{name}", "Файлы одинаковы по содержимому:\n{name}", "The files have the same content:\n{name}"), MB_ICONINFORMATION);
+            }
+        }
+    }
+}
+
+/// Полное значение узла, начинающегося в `off` (для панели значения).
+fn value_at(doc: &Document, off: u64) -> String {
+    let v = doc.view();
+    match v.locate(off).path.last() {
+        Some(ch) => outline::value_text(&v, &Node::Value { child: ch.clone(), in_array: false }, VALUE_MAX_BYTES / 2),
+        None => String::new(),
+    }
+}
+
+/// Перейти к отличию в дереве и показать «было / стало» в панели значения.
+fn show_diff(a: &App, i: usize) {
+    let Some(doc) = a.doc() else { return };
+    let (kind, path, left, right) = {
+        let dv = a.diff.borrow();
+        let Some(dv) = dv.as_ref() else { return };
+        let Some(d) = dv.diffs.get(i) else { return };
+        (d.kind, d.path.clone(), d.left, d.right.map(|r| (r, dv.right.clone(), dv.right_name.clone())))
+    };
+    unsafe { reveal(a, left) };
+    let first = doc.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut text = format!("{} {path}\n\n", diff::sign(kind));
+    if kind != DiffKind::Added {
+        text += &format!("── {first} ──\n{}\n\n", value_at(&doc, left));
+    } else {
+        text += &format!("── {first} ──\n{}\n\n", tr!("(немає)", "(нет)", "(none)"));
+    }
+    match right {
+        Some((off, rdoc, rname)) => text += &format!("── {rname} ──\n{}\n", value_at(&rdoc, off)),
+        None => {
+            let rname = a.diff.borrow().as_ref().map(|d| d.right_name.clone()).unwrap_or_default();
+            text += &format!("── {rname} ──\n{}\n", tr!("(немає)", "(нет)", "(none)"));
+        }
+    }
+    unsafe { set_text(a.value.get(), &crlf(&text)) };
 }
 
 // ---------- оконная процедура ----------
@@ -2330,6 +2483,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         SetFocus(a.search.get());
                         send(a.search.get(), EM_SETSEL, 0, -1);
                     }
+                    CMD_DIFF => start_diff(&a),
                     CMD_STATS => start_stats(&a),
                     CMD_BM_TOGGLE => toggle_bookmark(&a),
                     CMD_BACK => go_history(&a, false),
@@ -2444,9 +2598,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         LVN_ITEMCHANGED => {
                             let nm = &*(lp as *const NMLISTVIEW);
                             if nm.iItem >= 0 && nm.uChanged & LVIF_STATE != 0 && nm.uNewState & LVIS_SELECTED != 0 && nm.uOldState & LVIS_SELECTED == 0 {
-                                let off = a.hits.lock().unwrap().get(nm.iItem as usize).map(|h| h.offset);
-                                if let Some(o) = off {
-                                    reveal(&a, o);
+                                if a.diff.borrow().is_some() {
+                                    show_diff(&a, nm.iItem as usize);
+                                } else {
+                                    let off = a.hits.lock().unwrap().get(nm.iItem as usize).map(|h| h.offset);
+                                    if let Some(o) = off {
+                                        reveal(&a, o);
+                                    }
                                 }
                             }
                         }
@@ -2470,6 +2628,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_OPEN_DONE => {
                 on_open_done(&a);
+                0
+            }
+            WM_DIFF_PROGRESS => {
+                let pct = wp / 10;
+                a.set_status(2, &tr!("Порівняння… {pct}%", "Сравнение… {pct}%", "Comparing… {pct}%"));
+                0
+            }
+            WM_DIFF_DONE => {
+                on_diff_done(&a);
                 0
             }
             WM_SAVE_PROGRESS => {

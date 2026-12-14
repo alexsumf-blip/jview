@@ -9,6 +9,7 @@
 use jni::JNIEnv;
 use jni::objects::{JClass, JLongArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jlongArray, jstring};
+use jview_core::diff;
 use jview_core::outline::{self, Node};
 use jview_core::{search, Child, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions, Span, ValueKind, View};
 use std::collections::HashMap;
@@ -21,6 +22,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 struct Session {
     doc: Document,
     hits: Mutex<Vec<search::Hit>>,
+    /// Последнее сравнение: второй документ и отличия.
+    diff: Mutex<Option<Arc<(Document, Vec<diff::Diff>, String)>>>,
     /// Открытая таблица (окно «Таблица»).
     table: Mutex<Option<jview_core::table::Table>>,
 }
@@ -219,7 +222,7 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
     match r {
         Ok(doc) => {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            SESSIONS.lock().unwrap().insert(id, Arc::new(Session { doc, hits: Mutex::new(Vec::new()), table: Mutex::new(None) }));
+            SESSIONS.lock().unwrap().insert(id, Arc::new(Session { doc, hits: Mutex::new(Vec::new()), table: Mutex::new(None), diff: Mutex::new(None) }));
             id
         }
         // в ZIP несколько файлов: особое сообщение, Kotlin покажет выбор
@@ -232,6 +235,99 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
             0
         }
     }
+}
+
+/// Сравнить открытый документ с файлом `fd` (отсоединённый дескриптор).
+/// Возвращает число отличий; итог — `diffSummary`, строки — `diffRow`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_diff<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    h: jlong,
+    fd: jint,
+    name: JString<'l>,
+    temp_dir: JString<'l>,
+    listener: JObject<'l>,
+) -> jint {
+    let name = jstr(&mut env, &name).unwrap_or_default();
+    let temp = jstr(&mut env, &temp_dir);
+    // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let Some(s) = session(h) else { return 0 };
+    let opts = OpenOptions { encoding: None, temp_dir: temp.map(Into::into), ..Default::default() };
+    let right = match Document::open_file(file, Path::new(&name), &opts, &mut |_, d, t| call_progress(&mut env, &listener, 0, d, t)) {
+        Ok(d) => d,
+        Err(e) => {
+            throw(&mut env, &e.to_string());
+            return 0;
+        }
+    };
+    let r = diff::diff(&s.doc.view(), &right.view(), &diff::DiffOptions { max: 20_000 }, &mut |d, t| call_progress(&mut env, &listener, 1, d, t));
+    match r {
+        Ok(res) => {
+            let n = res.diffs.len() as jint;
+            let summary = diff::summary(&res);
+            *s.diff.lock().unwrap() = Some(Arc::new((right, res.diffs, summary)));
+            n
+        }
+        Err(_) => {
+            throw(&mut env, "cancelled");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_diffSummary<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong) -> jstring {
+    let t = session(h).and_then(|s| s.diff.lock().unwrap().as_ref().map(|d| d.2.clone())).unwrap_or_default();
+    ret_str(&mut env, &t)
+}
+
+/// Строка списка: {"sign":"≠","path":"…","text":"было → стало","left":123}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_diffRow<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, i: jint) -> jstring {
+    let Some(s) = session(h) else { return ret_str(&mut env, "{}") };
+    let dv = s.diff.lock().unwrap().clone();
+    let Some(d) = dv.as_ref().and_then(|dv| dv.1.get(i.max(0) as usize)) else { return ret_str(&mut env, "{}") };
+    let text = match d.kind {
+        diff::DiffKind::Added => d.right_text.clone(),
+        diff::DiffKind::Removed => d.left_text.clone(),
+        diff::DiffKind::Changed => format!("{}  →  {}", d.left_text, d.right_text),
+    };
+    let mut out = String::from("{\"sign\":");
+    json_str(&mut out, diff::sign(d.kind));
+    out.push_str(",\"path\":");
+    json_str(&mut out, &d.path);
+    out.push_str(",\"text\":");
+    json_str(&mut out, &text);
+    out.push_str(&format!(",\"left\":{}}}", d.left));
+    ret_str(&mut env, &out)
+}
+
+/// Полные значения отличия в обоих файлах (для окна подробностей).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_diffDetail<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, i: jint, max: jint) -> jstring {
+    let Some(s) = session(h) else { return ret_str(&mut env, "") };
+    let dv = s.diff.lock().unwrap().clone();
+    let Some(dv) = dv else { return ret_str(&mut env, "") };
+    let Some(d) = dv.1.get(i.max(0) as usize) else { return ret_str(&mut env, "") };
+    let at = |doc: &Document, off: u64| -> String {
+        let v = doc.view();
+        match v.locate(off).path.last() {
+            Some(ch) => outline::value_text(&v, &Node::Value { child: ch.clone(), in_array: false }, max.max(1024) as usize),
+            None => String::new(),
+        }
+    };
+    let none = jview_core::tr!("(немає)", "(нет)", "(none)");
+    let left = if d.kind == diff::DiffKind::Added { none.clone() } else { at(&s.doc, d.left) };
+    let right = match d.right {
+        Some(off) => at(&dv.0, off),
+        None => none,
+    };
+    let first = s.doc.path.display().to_string();
+    let second = dv.0.path.display().to_string();
+    let t = format!("{} {}\n\n── {first} ──\n{left}\n\n── {second} ──\n{right}\n", diff::sign(d.kind), d.path);
+    ret_str(&mut env, &t)
 }
 
 #[unsafe(no_mangle)]
