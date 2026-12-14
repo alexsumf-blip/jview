@@ -45,6 +45,11 @@ object AppState {
     val visible = ArrayList<Item>()
     var selected: Item? = null
 
+    /** Идёт сохранение в файл; что и как сохранять (выбрано до системного диалога). */
+    var saving = false
+    var saveNode: LongArray? = null
+    var saveMode = 0
+
     var statsRunning = false
 
     var searchGen = 0
