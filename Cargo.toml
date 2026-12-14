@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["core", "windows", "android/rust"]
+# Android-мост собирается только через cargo-ndk (-p jview-android).
+default-members = ["core", "windows"]
 
 [profile.release]
 opt-level = 3

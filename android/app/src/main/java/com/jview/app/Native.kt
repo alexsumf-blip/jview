@@ -7,12 +7,12 @@ fun interface Progress {
 }
 
 /**
- * Функции ядра на Rust (libjview.so).
+ * Функции ядра на Rust (libjview_jni.so).
  * Узел дерева — LongArray (см. android/rust/src/lib.rs), списки узлов — JSON.
  */
 object Native {
     init {
-        System.loadLibrary("jview")
+        System.loadLibrary("jview_jni")
     }
 
     /** Открыть документ; fd переходит во владение ядра. Ошибка — RuntimeException. */

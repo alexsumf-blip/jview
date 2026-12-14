@@ -5,9 +5,9 @@ edition = "2024"
 description = "JNI-мост ядра JView для Android"
 
 [lib]
-name = "jview"
+name = "jview_jni"
 crate-type = ["cdylib"]
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 jview-core = { path = "../../core" }
 jni = "0.21"

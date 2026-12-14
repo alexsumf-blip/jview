@@ -57,7 +57,7 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/app/src/main/jniLibs build --release -p jview-android
-          ls -la android/app/src/main/jniLibs/*
+          ls -la android/app/src/main/jniLibs/*/libjview_jni.so
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
