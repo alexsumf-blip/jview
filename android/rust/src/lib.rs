@@ -421,3 +421,15 @@ pub extern "system" fn Java_com_jview_app_Native_hitRow<'l>(mut env: JNIEnv<'l>,
     });
     ret_str(&mut env, &row.unwrap_or_default())
 }
+
+// ---------- закладки и история ----------
+
+/// Путь узла, значение которого начинается в `offset` ("$.users[5].name").
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_pathAt<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, offset: jlong) -> jstring {
+    let t = session(h)
+        .filter(|s| offset >= 0 && (offset as u64) < s.doc.index.limit)
+        .map(|s| jview_core::nav::path_at(&s.doc.view(), offset as u64))
+        .unwrap_or_default();
+    ret_str(&mut env, &t)
+}

@@ -6,6 +6,7 @@ use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
 use jview_core::encoding::COMMON_LABELS;
+use jview_core::nav::{self, Bookmarks, History};
 use jview_core::{search, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -54,6 +55,11 @@ const CMD_NEXT: u16 = 1021;
 const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
 const CMD_ABOUT: u16 = 1030;
+const CMD_BM_TOGGLE: u16 = 1060;
+const CMD_BACK: u16 = 1061;
+const CMD_FORWARD: u16 = 1062;
+const CMD_BM_CLEAR: u16 = 1063;
+const CMD_BM_BASE: u16 = 1500;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -181,6 +187,10 @@ struct App {
     br_panel: Cell<HBRUSH>,
     br_hot: Cell<HBRUSH>,
     status_texts: RefCell<Vec<String>>,
+    /// История переходов по узлам и закладки (все файлы).
+    history: RefCell<History>,
+    bookmarks: RefCell<Bookmarks>,
+    menu_marks: Cell<HMENU>,
 }
 
 thread_local! {
@@ -342,6 +352,9 @@ pub fn run() {
             br_panel: Cell::new(std::ptr::null_mut()),
             br_hot: Cell::new(std::ptr::null_mut()),
             status_texts: RefCell::new(vec![String::new(); 5]),
+            history: RefCell::new(History::new()),
+            bookmarks: RefCell::new(load_bookmarks()),
+            menu_marks: Cell::new(std::ptr::null_mut()),
         });
         i18n::set_lang(effective_lang(&a.settings.borrow()));
         a.split_x.set(a.s(420));
@@ -385,6 +398,9 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F3, cmd: CMD_PREV },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'C' as u16, cmd: CMD_COPY_VALUE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'C' as u16, cmd: CMD_COPY_PATH },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'D' as u16, cmd: CMD_BM_TOGGLE },
+            ACCEL { fVirt: FVIRTKEY | FALT, key: VK_LEFT, cmd: CMD_BACK },
+            ACCEL { fVirt: FVIRTKEY | FALT, key: VK_RIGHT, cmd: CMD_FORWARD },
         ];
         let haccel = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
@@ -859,6 +875,10 @@ unsafe fn build_menu(a: &App) {
         a.menu_lang.set(lang);
         a.menu_theme.set(th);
 
+        let marks = CreatePopupMenu();
+        popup(bar, marks, &tr!("&Закладки", "&Закладки", "&Bookmarks"));
+        a.menu_marks.set(marks);
+
         let help = CreatePopupMenu();
         add(help, CMD_ABOUT, &tr!("&Про програму", "&О программе", "&About"));
         popup(bar, help, &tr!("&Довідка", "&Справка", "&Help"));
@@ -869,6 +889,7 @@ unsafe fn build_menu(a: &App) {
             DestroyMenu(old);
         }
         rebuild_recent_menu(a);
+        rebuild_marks_menu(a);
         update_enc_menu(a);
     }
 }
@@ -1115,6 +1136,12 @@ fn on_open_done(a: &Rc<App>) {
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             unsafe { set_text(a.hwnd.get(), &format!("{name} — JView {}", jview_core::version())) };
             remember_recent(a, &path);
+            a.history.borrow_mut().clear();
+            let removed = a.bookmarks.borrow_mut().validate(&path.display().to_string(), doc.file_size, &doc.view());
+            if removed > 0 {
+                save_bookmarks(&a.bookmarks.borrow());
+            }
+            unsafe { rebuild_marks_menu(a) };
             let v = doc.view();
             let top = outline::top_level(&v);
             let main = outline::main_root(&v, &top);
@@ -1125,6 +1152,7 @@ fn on_open_done(a: &Rc<App>) {
                     if first != 0 {
                         send(a.tree.get(), TVM_EXPAND, TVE_EXPAND as usize, first);
                         send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, first);
+                        record_selection(a);
                     }
                 }
                 SetFocus(a.tree.get());
@@ -1189,6 +1217,8 @@ unsafe fn insert_nodes(a: &App, parent: isize, nodes: Vec<Node>) {
         let Some(doc) = a.doc() else { return };
         let v = doc.view();
         let tree = a.tree.get();
+        let key = doc.path.display().to_string();
+        let marked: std::collections::HashSet<Option<u64>> = a.bookmarks.borrow().list(&key).iter().map(|m| Some(m.offset)).collect();
         send(tree, WM_SETREDRAW, 0, 0);
         for n in nodes {
             let mut text = wide(&outline::label(&v, &n));
@@ -1201,7 +1231,11 @@ unsafe fn insert_nodes(a: &App, parent: isize, nodes: Vec<Node>) {
             let mut tvis: TVINSERTSTRUCTW = std::mem::zeroed();
             tvis.hParent = parent;
             tvis.hInsertAfter = TVI_LAST;
-            tvis.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
+            tvis.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN | TVIF_STATE;
+            if marked.contains(&mark_offset(&nodes_ref(a, idx))) {
+                tvis.Anonymous.item.state = TVIS_BOLD;
+            }
+            tvis.Anonymous.item.stateMask = TVIS_BOLD;
             tvis.Anonymous.item.pszText = text.as_mut_ptr();
             tvis.Anonymous.item.lParam = idx as isize;
             tvis.Anonymous.item.cChildren = kids as i32;
@@ -1299,6 +1333,7 @@ unsafe fn reveal(a: &App, off: u64) {
         if parent != TVI_ROOT {
             send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, parent);
             send(a.tree.get(), TVM_ENSUREVISIBLE, 0, parent);
+            record_selection(a);
         }
     }
 }
@@ -1380,12 +1415,177 @@ unsafe fn tree_context_menu(a: &App) {
             (CMD_COPY_VALUE, tr!("Копіювати значення", "Копировать значение", "Copy value")),
             (CMD_COPY_PATH, tr!("Копіювати шлях", "Копировать путь", "Copy path")),
             (CMD_COPY_KEY, tr!("Копіювати ключ", "Копировать ключ", "Copy key")),
+            (CMD_BM_TOGGLE, tr!("Закладка (додати / прибрати)", "Закладка (добавить / убрать)", "Bookmark (add / remove)")),
         ] {
             let w = wide(&t);
             AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
         }
         TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, a.hwnd.get(), std::ptr::null());
         DestroyMenu(m);
+    }
+}
+
+// ---------- закладки и история ----------
+fn bookmarks_file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("JView").join("bookmarks.txt"))
+}
+
+fn load_bookmarks() -> Bookmarks {
+    bookmarks_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| Bookmarks::parse(&t)).unwrap_or_default()
+}
+
+fn save_bookmarks(b: &Bookmarks) {
+    if let Some(f) = bookmarks_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, b.serialize());
+    }
+}
+
+/// Смещение узла для закладки (только значения, не диапазоны).
+fn mark_offset(n: &Option<Node>) -> Option<u64> {
+    match n {
+        Some(Node::Value { child, .. }) => Some(child.value.start),
+        _ => None,
+    }
+}
+
+fn nodes_ref(a: &App, idx: usize) -> Option<Node> {
+    a.nodes.borrow().get(idx).cloned()
+}
+
+fn doc_key(a: &App) -> Option<(Arc<Document>, String)> {
+    let doc = a.doc()?;
+    let key = doc.path.display().to_string();
+    Some((doc, key))
+}
+
+/// Запомнить выбранный узел в истории переходов.
+fn record_selection(a: &App) {
+    let Some(doc) = a.doc() else { return };
+    let Some(n) = (unsafe { selected_node(a) }) else { return };
+    if let Some(off) = nav::node_offset(&doc.view(), &n) {
+        a.history.borrow_mut().visit(off);
+    }
+}
+
+fn go_history(a: &App, forward: bool) {
+    let off = {
+        let mut h = a.history.borrow_mut();
+        if forward { h.forward() } else { h.back() }
+    };
+    match off {
+        Some(o) => unsafe {
+            // переход по истории сам в историю не пишется: reveal запишет тот же узел,
+            // а History::visit повтор текущего пропускает
+            reveal(a, o);
+            SetFocus(a.tree.get());
+        },
+        None => a.set_status(
+            1,
+            &if forward { tr!("Далі нікуди", "Дальше некуда", "Nothing forward") } else { tr!("Назад нікуди", "Назад некуда", "Nothing back") },
+        ),
+    }
+}
+
+unsafe fn rebuild_marks_menu(a: &App) {
+    unsafe {
+        let m = a.menu_marks.get();
+        if m.is_null() {
+            return;
+        }
+        while GetMenuItemCount(m) > 0 {
+            DeleteMenu(m, 0, MF_BYPOSITION);
+        }
+        let add = |id: u16, text: &str, flags: u32| {
+            let w = wide(text);
+            AppendMenuW(m, MF_STRING | flags, id as usize, w.as_ptr());
+        };
+        add(CMD_BM_TOGGLE, &tr!("Додати / прибрати закладку\tCtrl+D", "Добавить / убрать закладку\tCtrl+D", "Add / remove bookmark\tCtrl+D"), 0);
+        add(CMD_BACK, &tr!("Назад\tAlt+←", "Назад\tAlt+←", "Back\tAlt+←"), 0);
+        add(CMD_FORWARD, &tr!("Вперед\tAlt+→", "Вперёд\tAlt+→", "Forward\tAlt+→"), 0);
+        AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+        let marks: Vec<nav::Bookmark> = match doc_key(a) {
+            Some((_, key)) => a.bookmarks.borrow().list(&key).to_vec(),
+            None => Vec::new(),
+        };
+        if marks.is_empty() {
+            add(0, &tr!("(закладок у цьому файлі немає)", "(закладок в этом файле нет)", "(no bookmarks in this file)"), MF_GRAYED);
+        }
+        for (i, mk) in marks.iter().enumerate() {
+            let mut p = mk.path.replace('&', "&&");
+            if p.chars().count() > 120 {
+                p = p.chars().take(120).collect::<String>() + "…";
+            }
+            add(CMD_BM_BASE + i as u16, &p, 0);
+        }
+        if !marks.is_empty() {
+            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            add(CMD_BM_CLEAR, &tr!("Видалити всі закладки цього файлу", "Удалить все закладки этого файла", "Remove all bookmarks of this file"), 0);
+        }
+        if a.dark.get() {
+            DrawMenuBar(a.hwnd.get());
+        }
+    }
+}
+
+fn toggle_bookmark(a: &App) {
+    let Some((doc, key)) = doc_key(a) else { return };
+    let Some(n) = (unsafe { selected_node(a) }) else { return };
+    let Some(off) = mark_offset(&Some(n.clone())) else {
+        a.set_status(1, &tr!("Закладку можна поставити лише на значення", "Закладку можно поставить только на значение", "Only values can be bookmarked"));
+        return;
+    };
+    let path = outline::node_path(&doc.view(), &n);
+    let added = a.bookmarks.borrow_mut().toggle(&key, doc.file_size, off, &path);
+    save_bookmarks(&a.bookmarks.borrow());
+    unsafe {
+        let item = send(a.tree.get(), TVM_GETNEXTITEM, TVGN_CARET as usize, 0);
+        if item != 0 {
+            let mut it: TVITEMW = std::mem::zeroed();
+            it.mask = TVIF_STATE | TVIF_HANDLE;
+            it.hItem = item;
+            it.stateMask = TVIS_BOLD;
+            it.state = if added { TVIS_BOLD } else { 0 };
+            send(a.tree.get(), TVM_SETITEMW, 0, &it as *const _ as isize);
+        }
+        rebuild_marks_menu(a);
+    }
+    a.set_status(1, &if added { tr!("Закладку додано", "Закладка добавлена", "Bookmark added") } else { tr!("Закладку прибрано", "Закладка убрана", "Bookmark removed") });
+}
+
+fn goto_bookmark(a: &App, i: usize) {
+    let Some((_, key)) = doc_key(a) else { return };
+    let off = a.bookmarks.borrow().list(&key).get(i).map(|m| m.offset);
+    if let Some(o) = off {
+        unsafe {
+            reveal(a, o);
+            SetFocus(a.tree.get());
+        }
+    }
+}
+
+fn clear_bookmarks(a: &App) {
+    let Some((_, key)) = doc_key(a) else { return };
+    a.bookmarks.borrow_mut().clear_file(&key);
+    save_bookmarks(&a.bookmarks.borrow());
+    // снять выделение жирным со всех узлов
+    unsafe {
+        fn walk(tree: HWND, mut it: isize) {
+            unsafe {
+                while it != 0 {
+                    let mut t: TVITEMW = std::mem::zeroed();
+                    t.mask = TVIF_STATE | TVIF_HANDLE;
+                    t.hItem = it;
+                    t.stateMask = TVIS_BOLD;
+                    send(tree, TVM_SETITEMW, 0, &t as *const _ as isize);
+                    walk(tree, send(tree, TVM_GETNEXTITEM, TVGN_CHILD as usize, it));
+                    it = send(tree, TVM_GETNEXTITEM, TVGN_NEXT as usize, it);
+                }
+            }
+        }
+        let tree = a.tree.get();
+        walk(tree, send(tree, TVM_GETNEXTITEM, TVGN_ROOT as usize, 0));
+        rebuild_marks_menu(a);
     }
 }
 
@@ -1690,6 +1890,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         SetFocus(a.search.get());
                         send(a.search.get(), EM_SETSEL, 0, -1);
                     }
+                    CMD_BM_TOGGLE => toggle_bookmark(&a),
+                    CMD_BACK => go_history(&a, false),
+                    CMD_FORWARD => go_history(&a, true),
+                    CMD_BM_CLEAR => clear_bookmarks(&a),
+                    _ if (CMD_BM_BASE..CMD_BM_BASE + nav::MARKS_MAX as u16).contains(&id) => goto_bookmark(&a, (id - CMD_BM_BASE) as usize),
                     CMD_NEXT => step_result(&a, 1),
                     CMD_PREV => step_result(&a, -1),
                     CMD_GOTO_ERROR => {
@@ -1764,7 +1969,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if hdr.hwndFrom == a.tree.get() {
                     match hdr.code {
                         TVN_ITEMEXPANDINGW => on_expanding(&a, &*(lp as *const NMTREEVIEWW)),
-                        TVN_SELCHANGEDW => on_selchanged(&a),
+                        TVN_SELCHANGEDW => {
+                            on_selchanged(&a);
+                            if (*(lp as *const NMTREEVIEWW)).action == TVC_BYMOUSE {
+                                record_selection(&a);
+                            }
+                        }
                         NM_RCLICK => {
                             tree_context_menu(&a);
                             return 1;
@@ -1816,6 +2026,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     on_search_update(&a, msg == WM_SEARCH_DONE);
                 }
                 0
+            }
+            WM_APPCOMMAND => {
+                // кнопки «назад» / «вперёд» на мыши и клавиатуре
+                match (lp >> 16) as u32 & 0x0FFF {
+                    1 => go_history(&a, false), // APPCOMMAND_BROWSER_BACKWARD
+                    2 => go_history(&a, true),  // APPCOMMAND_BROWSER_FORWARD
+                    _ => return DefWindowProcW(hwnd, msg, wp, lp),
+                }
+                1
             }
             WM_DESTROY => {
                 stop_search(&a);

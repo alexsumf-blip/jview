@@ -75,4 +75,16 @@
     <string name="size_mb">%1$.1f MB</string>
     <string name="size_kb">%1$.1f KB</string>
     <string name="size_b">%1$d B</string>
+    <string name="menu_back">← Back</string>
+    <string name="menu_forward">Forward →</string>
+    <string name="menu_bookmark">Bookmark (add / remove)</string>
+    <string name="menu_bookmarks">Bookmarks…</string>
+    <string name="bookmarks_title">Bookmarks</string>
+    <string name="bookmark_added">Bookmark added</string>
+    <string name="bookmark_removed">Bookmark removed</string>
+    <string name="no_bookmarks">No bookmarks in this file</string>
+    <string name="cannot_bookmark">Only values of a saved file can be bookmarked</string>
+    <string name="nothing_back">Nothing back</string>
+    <string name="nothing_forward">Nothing forward</string>
+    <string name="select_node_first">Select a node in the tree</string>
 </resources>

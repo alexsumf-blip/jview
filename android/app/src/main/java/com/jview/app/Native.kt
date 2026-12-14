@@ -43,4 +43,7 @@ object Native {
     @JvmStatic external fun hitCount(h: Long): Int
     @JvmStatic external fun hitOffset(h: Long, i: Int): Long
     @JvmStatic external fun hitRow(h: Long, i: Int): String
+
+    /** Путь узла, значение которого начинается в offset (пустая строка — нет такого). */
+    @JvmStatic external fun pathAt(h: Long, offset: Long): String
 }

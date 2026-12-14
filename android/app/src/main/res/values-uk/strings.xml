@@ -75,4 +75,16 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="menu_back">← Назад</string>
+    <string name="menu_forward">Вперед →</string>
+    <string name="menu_bookmark">Закладка (додати / прибрати)</string>
+    <string name="menu_bookmarks">Закладки…</string>
+    <string name="bookmarks_title">Закладки</string>
+    <string name="bookmark_added">Закладку додано</string>
+    <string name="bookmark_removed">Закладку прибрано</string>
+    <string name="no_bookmarks">У цьому файлі немає закладок</string>
+    <string name="cannot_bookmark">Закладку можна поставити лише на значення у збереженому файлі</string>
+    <string name="nothing_back">Назад нікуди</string>
+    <string name="nothing_forward">Далі нікуди</string>
+    <string name="select_node_first">Виберіть вузол у дереві</string>
 </resources>
