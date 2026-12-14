@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -67,6 +68,11 @@ class MainActivity : Activity() {
     private lateinit var hitsTitle: TextView
     private lateinit var hits: ListView
     private lateinit var btnStop: Button
+
+    // Отладочный сценарий (только debug-сборка): используется для автоматических скриншотов.
+    private var pendingSearch: String? = null
+    private var pendingScope = 0
+    private var pendingShowValue = false
 
     private val treeAdapter by lazy { TreeAdapter() }
     private val hitsAdapter by lazy { HitsAdapter() }
@@ -145,12 +151,37 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun handleIntent(i: Intent?) {
         if (i == null) return
+        if (handleDebugExtras(i)) return
         val uri: Uri? = when (i.action) {
             Intent.ACTION_VIEW -> i.data
             Intent.ACTION_SEND -> i.getParcelableExtra(Intent.EXTRA_STREAM)
             else -> null
         }
         if (uri != null) openUri(uri)
+    }
+
+    /**
+     * adb shell am start -n com.jview.app/.MainActivity --es open_file /path --es search текст --ei scope 2 --ez show_value true
+     * Работает только в отладочной сборке.
+     */
+    private fun handleDebugExtras(i: Intent): Boolean {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return false
+        val path = i.getStringExtra("open_file") ?: return false
+        pendingSearch = i.getStringExtra("search")
+        pendingScope = i.getIntExtra("scope", 0)
+        pendingShowValue = i.getBooleanExtra("show_value", false)
+        openUri(Uri.fromFile(java.io.File(path)))
+        return true
+    }
+
+    private fun runPendingScenario() {
+        val q = pendingSearch ?: return
+        pendingSearch = null
+        S.searchVisible = true
+        searchEdit.setText(q)
+        scope.setSelection(pendingScope)
+        refreshAll()
+        startSearch()
     }
 
     @Deprecated("Activity API")
@@ -305,6 +336,7 @@ class MainActivity : Activity() {
         if (S.visible.isNotEmpty()) a.select(0)
         S.error?.let { a.toast("Файл повреждён: $it. Показано до места ошибки.") }
         a.refreshAll()
+        a.runPendingScenario()
     }
 
     private fun closeDocument() {
@@ -524,6 +556,15 @@ class MainActivity : Activity() {
         }
         refreshHits()
         if (S.hitCount > 0 && S.hitSelected < 0) openHit(0)
+        if (pendingShowValue) {
+            pendingShowValue = false
+            // показываем запись, в которой найдено совпадение (родительский узел)
+            val sel = S.selected
+            val idx = if (sel != null) S.indexOf(sel) else -1
+            var p = idx - 1
+            while (p >= 0 && sel != null && S.visible[p].depth >= sel.depth) p--
+            (if (p >= 0) S.visible[p] else sel)?.let { showValue(it) }
+        }
     }
 
     private fun cancelSearch() {

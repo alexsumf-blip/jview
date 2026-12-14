@@ -3,6 +3,19 @@
 Лёгкий просмотрщик для Windows (7–11) и Android. Дерево, поиск, кодировки,
 файлы в несколько гигабайт.
 
+## Как это выглядит
+
+**Windows**
+
+<img src="docs/screenshots/windows-tree.png" alt="JView для Windows: дерево и значение" width="49%"> <img src="docs/screenshots/windows-search.png" alt="JView для Windows: поиск" width="49%">
+
+**Android**
+
+<img src="docs/screenshots/android-search.png" alt="JView для Android: дерево и поиск" width="32%"> <img src="docs/screenshots/android-value.png" alt="JView для Android: просмотр значения" width="32%"> <img src="docs/screenshots/android-dark.png" alt="JView для Android: тёмная тема" width="32%">
+
+<sub>Скриншоты снимаются автоматически на настоящей Windows и в эмуляторе Android
+при каждом изменении интерфейса (workflow «Screenshots»).</sub>
+
 ## Скачать готовую программу
 
 **Проще всего — страница [Releases](https://github.com/alexsumf-blip/jview/releases):**
