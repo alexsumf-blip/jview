@@ -9,6 +9,11 @@ adb wait-for-device
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
+# не показывать системные окна «приложение не отвечает» (эмулятор в CI медленный)
+adb shell settings put global hide_error_dialogs 1 || true
+adb shell settings put secure anr_show_background 0 || true
+# дать системе «успокоиться» после загрузки
+sleep 30
 adb install -r "$APK"
 
 # файл — в личную папку приложения (debug-сборка разрешает run-as)
@@ -25,7 +30,13 @@ adb shell am broadcast -a com.android.systemui.demo -e command battery -e level 
 adb shell am broadcast -a com.android.systemui.demo -e command network -e wifi show -e level 4
 adb shell am broadcast -a com.android.systemui.demo -e command notifications -e visible false
 
-shot() { sleep "$2"; adb exec-out screencap -p > "$OUT/$1"; echo "снято: $1"; }
+shot() {
+  sleep "$2"
+  adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null || true
+  sleep 1
+  adb exec-out screencap -p > "$OUT/$1"
+  echo "снято: $1"
+}
 start() { adb shell am force-stop $PKG; adb shell am start -W -n $PKG/.MainActivity --es open_file $FILE "$@" > /dev/null; }
 
 start --es search Odesa --ei scope 2

@@ -71,7 +71,7 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          target: google_apis
+          target: default
           profile: pixel_6
           disable-animations: true
           script: bash tools/screens/android.sh android/app/build/outputs/apk/debug/app-debug.apk sample.json shots
