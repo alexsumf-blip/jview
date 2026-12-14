@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/action_search" android:title="Поиск" android:showAsAction="always" />
+    <item android:id="@+id/action_open" android:title="Открыть" android:showAsAction="ifRoom" />
+    <item android:id="@+id/action_recent" android:title="Недавние файлы" android:showAsAction="never" />
+    <item android:id="@+id/action_encoding" android:title="Кодировка…" android:showAsAction="never" />
+    <item android:id="@+id/action_copy_path" android:title="Копировать путь" android:showAsAction="never" />
+    <item android:id="@+id/action_collapse" android:title="Свернуть всё" android:showAsAction="never" />
+    <item android:id="@+id/action_goto_error" android:title="Перейти к ошибке" android:showAsAction="never" />
+    <item android:id="@+id/action_about" android:title="О программе" android:showAsAction="never" />
+</menu>

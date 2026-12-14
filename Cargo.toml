@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "windows"]
+members = ["core", "windows", "android/rust"]
 
 [profile.release]
 opt-level = 3

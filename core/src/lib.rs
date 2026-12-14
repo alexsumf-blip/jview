@@ -4,6 +4,7 @@ pub mod encoding;
 pub mod format;
 pub mod index;
 pub mod node;
+pub mod outline;
 pub mod search;
 
 use encoding::{DetectSource, Detected, TextEncoding};
@@ -108,6 +109,17 @@ impl Document {
         progress: &mut dyn FnMut(Phase, u64, u64) -> bool,
     ) -> Result<Document, OpenError> {
         let file = File::open(path)?;
+        Self::open_file(file, path, opts, progress)
+    }
+
+    /// То же, но для уже открытого файла (на Android — дескриптор из ContentResolver).
+    /// `path` нужен только для отображения.
+    pub fn open_file(
+        file: File,
+        path: &Path,
+        opts: &OpenOptions,
+        progress: &mut dyn FnMut(Phase, u64, u64) -> bool,
+    ) -> Result<Document, OpenError> {
         let file_size = file.metadata()?.len();
         let src = Storage::map(&file)?;
         let bytes = src.bytes();

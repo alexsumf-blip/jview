@@ -1,9 +1,9 @@
 //! Окно JView на чистом Win32 (работает на Windows 7–11).
 #![allow(clippy::missing_safety_doc)]
 
-use crate::outline::{self, Node};
+use jview_core::outline::{self, human_size, Node};
 use jview_core::encoding::COMMON_LABELS;
-use jview_core::{format, search, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions, ValueKind};
+use jview_core::{search, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -83,19 +83,6 @@ fn crlf(s: &str) -> String {
         }
     }
     out
-}
-
-fn human_size(n: u64) -> String {
-    let f = n as f64;
-    if f >= 1073741824.0 {
-        format!("{:.2} ГБ", f / 1073741824.0)
-    } else if f >= 1048576.0 {
-        format!("{:.1} МБ", f / 1048576.0)
-    } else if f >= 1024.0 {
-        format!("{:.1} КБ", f / 1024.0)
-    } else {
-        format!("{n} Б")
-    }
 }
 
 fn loword(l: isize) -> i32 {
@@ -858,75 +845,15 @@ unsafe fn on_expanding(a: &App, nm: &NMTREEVIEWW) {
     }
 }
 
-fn node_value_text(doc: &Document, n: &Node) -> String {
-    let v = doc.view();
-    match n {
-        Node::Group { from, to, .. } => format!("Элементы с {} по {} ({} шт.)", from, to - 1, to - from),
-        Node::Value { child, .. } => match child.kind {
-            ValueKind::String => {
-                let (s, cut) = v.string_value(child.value, 8_000_000);
-                if cut { format!("{s}\n…(обрезано)") } else { s }
-            }
-            ValueKind::Object | ValueKind::Array => {
-                let raw = v.raw(child.value);
-                let mut out = Vec::new();
-                let cut = format::pretty(raw, "  ", VALUE_MAX_BYTES, &mut out);
-                let mut s = String::from_utf8_lossy(&out).into_owned();
-                if cut {
-                    s.push_str(&format!("\n\n…(показано {} из {}; выберите вложенный узел)", human_size(out.len() as u64), human_size(raw.len() as u64)));
-                }
-                s
-            }
-            _ => String::from_utf8_lossy(v.raw(child.value)).into_owned(),
-        },
-    }
-}
-
-fn describe(doc: &Document, n: &Node) -> String {
-    let v = doc.view();
-    match n {
-        Node::Group { from, to, .. } => format!("диапазон, {} эл.", to - from),
-        Node::Value { child, .. } => {
-            let size = human_size(child.value.len());
-            match child.kind {
-                ValueKind::Object => format!("объект, {} полей, {size}", v.container(child.value.start).child_count),
-                ValueKind::Array => format!("массив, {} эл., {size}", v.container(child.value.start).child_count),
-                ValueKind::String => format!("строка, {size}"),
-                ValueKind::Number => "число".into(),
-                ValueKind::Bool => "логическое".into(),
-                ValueKind::Null => "null".into(),
-                ValueKind::Invalid => "ошибка".into(),
-            }
-        }
-    }
-}
-
-fn node_path(doc: &Document, n: &Node) -> String {
-    let v = doc.view();
-    match n {
-        Node::Value { child, .. } => {
-            let loc = v.locate(child.value.start);
-            v.path_string(&loc.path)
-        }
-        Node::Group { container, from, to } => {
-            let base = if container.kind == jview_core::CKind::Document {
-                "$".to_string()
-            } else {
-                v.path_string(&v.locate(container.start).path)
-            };
-            format!("{base}[{from}…{}]", to - 1)
-        }
-    }
-}
-
 unsafe fn on_selchanged(a: &App) {
     unsafe {
         let Some(doc) = a.doc() else { return };
         let Some(n) = selected_node(a) else { return };
-        let text = crlf(&node_value_text(&doc, &n));
+        let v = doc.view();
+        let text = crlf(&outline::value_text(&v, &n, VALUE_MAX_BYTES));
         set_text(a.value.get(), &text);
-        a.set_status(0, &node_path(&doc, &n));
-        a.set_status(1, &describe(&doc, &n));
+        a.set_status(0, &outline::node_path(&v, &n));
+        a.set_status(1, &outline::describe(&v, &n));
     }
 }
 
@@ -952,19 +879,12 @@ unsafe fn nth_child(a: &App, parent: isize, n: usize) -> Option<isize> {
 unsafe fn reveal(a: &App, off: u64) {
     unsafe {
         let Some(doc) = a.doc() else { return };
-        let v = doc.view();
-        let loc = v.locate(off);
+        let positions = outline::reveal_positions(&doc.view(), off);
         let mut parent = TVI_ROOT;
-        let mut count = v.root().child_count;
-        for step in &loc.path {
-            for p in outline::positions_for_index(count, step.index) {
-                match nth_child(a, parent, p) {
-                    Some(it) => parent = it,
-                    None => return,
-                }
-            }
-            if outline::is_container(step.kind) {
-                count = v.container(step.value.start).child_count;
+        for p in positions {
+            match nth_child(a, parent, p) {
+                Some(it) => parent = it,
+                None => return,
             }
         }
         if parent != TVI_ROOT {
@@ -1005,21 +925,21 @@ unsafe fn copy_cmd(a: &App, what: u16) {
         let Some(doc) = a.doc() else { return };
         let Some(n) = selected_node(a) else { return };
         let v = doc.view();
-        let text = match (what, &n) {
-            (CMD_COPY_PATH, _) => node_path(&doc, &n),
-            (CMD_COPY_KEY, Node::Value { child, .. }) => v.key_text(child).unwrap_or_else(|| child.index.to_string()),
-            (_, Node::Value { child, .. }) => match child.kind {
-                ValueKind::String => v.string_value(child.value, usize::MAX).0,
-                _ => {
-                    let raw = v.raw(child.value);
-                    if raw.len() > (256 << 20) {
+        let text = match what {
+            CMD_COPY_PATH => outline::node_path(&v, &n),
+            CMD_COPY_KEY => match outline::key_text(&v, &n) {
+                Some(k) => k,
+                None => return,
+            },
+            _ => match outline::copy_text(&v, &n, 256 << 20) {
+                Some(t) => t,
+                None => {
+                    if matches!(n, Node::Value { .. }) {
                         message(a, "Значение больше 256 МБ — слишком велико для буфера обмена.", MB_ICONWARNING);
-                        return;
                     }
-                    String::from_utf8_lossy(raw).into_owned()
+                    return;
                 }
             },
-            _ => return,
         };
         set_clipboard(a, &text);
         a.set_status(1, "Скопировано");

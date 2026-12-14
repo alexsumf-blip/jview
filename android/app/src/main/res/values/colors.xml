@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primary">#2B5797</color>
+    <color name="primary_dark">#1E3F6E</color>
+    <color name="accent">#E07B00</color>
+    <color name="selection">#332B5797</color>
+    <color name="hit_selection">#33E07B00</color>
+    <color name="muted">#757575</color>
+    <color name="panel">#F2F2F2</color>
+    <color name="divider">#22000000</color>
+    <color name="icon_bg">#2B5797</color>
+</resources>

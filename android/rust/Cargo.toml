@@ -1,0 +1,13 @@
+[package]
+name = "jview-android"
+version = "0.1.0"
+edition = "2024"
+description = "JNI-мост ядра JView для Android"
+
+[lib]
+name = "jview"
+crate-type = ["cdylib"]
+
+[dependencies]
+jview-core = { path = "../../core" }
+jni = "0.21"

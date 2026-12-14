@@ -1,3 +1,10 @@
 /target
 *.json.big
 /bench
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/local.properties
+android/.idea/
+*.iml
