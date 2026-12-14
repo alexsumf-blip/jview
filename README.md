@@ -7,11 +7,15 @@
 
 **Windows**
 
-<img src="docs/screenshots/windows-tree.png" alt="JView для Windows: дерево и значение" width="49%"> <img src="docs/screenshots/windows-search.png" alt="JView для Windows: поиск" width="49%">
+<img src="docs/screenshots/windows-tree.png" alt="JView для Windows: дерево и значение" width="49%"> <img src="docs/screenshots/windows-dark-search.png" alt="JView для Windows: поиск, тёмная тема" width="49%">
 
 **Android**
 
 <img src="docs/screenshots/android-search.png" alt="JView для Android: дерево и поиск" width="32%"> <img src="docs/screenshots/android-value.png" alt="JView для Android: просмотр значения" width="32%"> <img src="docs/screenshots/android-dark.png" alt="JView для Android: тёмная тема" width="32%">
+
+Интерфейс на трёх языках — **українська, русский, English** (по умолчанию — как
+в системе) и три темы — **как в системе, светлая, тёмная**. На Windows: меню
+«Вид → Язык / Тема», на Android: меню ⋮ → «Язык…» / «Тема…».
 
 <sub>Скриншоты снимаются автоматически на настоящей Windows и в эмуляторе Android
 при каждом изменении интерфейса (workflow «Screenshots»).</sub>

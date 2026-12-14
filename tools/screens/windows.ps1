@@ -1,7 +1,12 @@
 # Снимает скриншоты JView на настоящей Windows (запускается в GitHub Actions).
 #   powershell -File tools/screens/windows.ps1 -Exe target/release/JView.exe -Json sample.json -Out shots
-param([string]$Exe, [string]$Json, [string]$Out)
+param([string]$Exe, [string]$Json, [string]$Out, [string]$Lang = "ru", [string]$Theme = "light", [string]$Prefix = "windows")
 $ErrorActionPreference = "Stop"
+
+# настройки JView: язык и тема
+$cfg = Join-Path $env:APPDATA "JView"
+New-Item -ItemType Directory -Force -Path $cfg | Out-Null
+Set-Content -Path (Join-Path $cfg "settings.txt") -Value "lang=$Lang`ntheme=$Theme" -Encoding ASCII
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @"
 using System;
@@ -43,10 +48,10 @@ function Keys([string]$k, [int]$ms = 250) { [W]::SetForegroundWindow($h) | Out-N
 Keys "{DOWN}"; Keys "{DOWN}"; Keys "{RIGHT}" 600
 Keys "{DOWN}"; Keys "{RIGHT}" 600
 Keys "{DOWN}"; Keys "{DOWN}"; Keys "{DOWN}"; Keys "{RIGHT}" 600
-Shot "windows-tree.png"
+Shot "$Prefix-tree.png"
 
 # 2. Поиск: Ctrl+F, «Харків»... SendKeys с кириллицей ненадёжен, ищем латиницу
 Keys "^f"; Keys "Odesa"; Keys "{ENTER}" 4000
-Shot "windows-search.png"
+Shot "$Prefix-search.png"
 
 Stop-Process -Id $p.Id -Force

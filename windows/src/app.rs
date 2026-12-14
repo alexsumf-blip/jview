@@ -1,7 +1,10 @@
 //! Окно JView на чистом Win32 (работает на Windows 7–11).
 #![allow(clippy::missing_safety_doc)]
 
+use crate::theme::{self, dark};
+use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
+use jview_core::tr;
 use jview_core::encoding::COMMON_LABELS;
 use jview_core::{search, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
 use std::cell::{Cell, RefCell};
@@ -12,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -51,6 +55,11 @@ const CMD_ABOUT: u16 = 1030;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
+const CMD_LANG_AUTO: u16 = 1300;
+const CMD_LANG_BASE: u16 = 1301;
+const CMD_THEME_AUTO: u16 = 1310;
+const CMD_THEME_LIGHT: u16 = 1311;
+const CMD_THEME_DARK: u16 = 1312;
 const MAX_RECENT: usize = 10;
 
 const WM_OPEN_PROGRESS: u32 = WM_APP + 1;
@@ -139,6 +148,8 @@ struct App {
     menu_recent: Cell<HMENU>,
     menu_enc: Cell<HMENU>,
     menu_view: Cell<HMENU>,
+    menu_lang: Cell<HMENU>,
+    menu_theme: Cell<HMENU>,
     wrap: Cell<bool>,
 
     doc: RefCell<Option<Arc<Document>>>,
@@ -160,6 +171,13 @@ struct App {
     search_gen: Cell<usize>,
     search_progress: Arc<Mutex<(u64, u64)>>,
     search_end: Arc<Mutex<Option<SearchEnd>>>,
+
+    settings: RefCell<Settings>,
+    dark: Cell<bool>,
+    br_bg: Cell<HBRUSH>,
+    br_panel: Cell<HBRUSH>,
+    br_hot: Cell<HBRUSH>,
+    status_texts: RefCell<Vec<String>>,
 }
 
 thread_local! {
@@ -180,8 +198,10 @@ impl App {
     }
 
     fn set_status(&self, part: usize, text: &str) {
-        let w = wide(text);
-        unsafe { send(self.status.get(), SB_SETTEXTW, part, w.as_ptr() as isize) };
+        if let Some(t) = self.status_texts.borrow_mut().get_mut(part) {
+            *t = text.to_string();
+        }
+        unsafe { send(self.status.get(), SB_SETTEXTW, part | SBT_OWNERDRAW as usize, part as isize) };
     }
 }
 
@@ -235,6 +255,8 @@ pub fn run() {
             menu_recent: Cell::new(std::ptr::null_mut()),
             menu_enc: Cell::new(std::ptr::null_mut()),
             menu_view: Cell::new(std::ptr::null_mut()),
+            menu_lang: Cell::new(std::ptr::null_mut()),
+            menu_theme: Cell::new(std::ptr::null_mut()),
             wrap: Cell::new(false),
             doc: RefCell::new(None),
             nodes: RefCell::new(Vec::new()),
@@ -253,7 +275,14 @@ pub fn run() {
             search_gen: Cell::new(0),
             search_progress: Arc::new(Mutex::new((0, 0))),
             search_end: Arc::new(Mutex::new(None)),
+            settings: RefCell::new(load_settings()),
+            dark: Cell::new(false),
+            br_bg: Cell::new(std::ptr::null_mut()),
+            br_panel: Cell::new(std::ptr::null_mut()),
+            br_hot: Cell::new(std::ptr::null_mut()),
+            status_texts: RefCell::new(vec![String::new(); 5]),
         });
+        i18n::set_lang(effective_lang(&a.settings.borrow()));
         a.split_x.set(a.s(420));
         a.results_h.set(a.s(200));
         APP.with(|x| *x.borrow_mut() = Some(a.clone()));
@@ -276,6 +305,7 @@ pub fn run() {
         a.hwnd.set(hwnd);
         create_children(&a, hinst);
         build_menu(&a);
+        apply_theme(&a);
         layout(&a);
         ShowWindow(hwnd, SW_SHOWDEFAULT);
         UpdateWindow(hwnd);
@@ -283,7 +313,7 @@ pub fn run() {
         if let Some(p) = std::env::args_os().nth(1) {
             open_path(&a, PathBuf::from(p));
         } else {
-            a.set_status(0, "Откройте файл: Ctrl+O или перетащите его в окно");
+            a.set_status(0, &open_hint());
         }
 
         let accels = [
@@ -420,22 +450,15 @@ unsafe fn create_children(a: &App, hinst: HINSTANCE) {
         create_value_edit(a);
 
         let search = child(a, hinst, WS_EX_CLIENTEDGE, WC_EDITW, "", WS_TABSTOP | ES_AUTOHSCROLL as u32, ID_SEARCH);
-        let cue = wide("Поиск (Enter)…");
-        send(search, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
         a.search.set(search);
         let cb = WS_TABSTOP | BS_AUTOCHECKBOX as u32;
-        a.chk_case.set(child(a, hinst, 0, WC_BUTTONW, "Регистр", cb, ID_CASE));
-        a.chk_word.set(child(a, hinst, 0, WC_BUTTONW, "Слово", cb, ID_WORD));
+        a.chk_case.set(child(a, hinst, 0, WC_BUTTONW, "", cb, ID_CASE));
+        a.chk_word.set(child(a, hinst, 0, WC_BUTTONW, "", cb, ID_WORD));
         a.chk_regex.set(child(a, hinst, 0, WC_BUTTONW, "Regex", cb, ID_REGEX));
         let scope = child(a, hinst, 0, WC_COMBOBOXW, "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32, ID_SCOPE);
-        for s in ["Везде", "Ключи", "Значения"] {
-            let w = wide(s);
-            send(scope, CB_ADDSTRING, 0, w.as_ptr() as isize);
-        }
-        send(scope, CB_SETCURSEL, 0, 0);
         a.scope.set(scope);
-        a.btn_find.set(child(a, hinst, 0, WC_BUTTONW, "Найти", WS_TABSTOP | BS_PUSHBUTTON as u32, ID_FIND));
-        let stop = child(a, hinst, 0, WC_BUTTONW, "Стоп", WS_TABSTOP | BS_PUSHBUTTON as u32, ID_STOP);
+        a.btn_find.set(child(a, hinst, 0, WC_BUTTONW, "", WS_TABSTOP | BS_PUSHBUTTON as u32, ID_FIND));
+        let stop = child(a, hinst, 0, WC_BUTTONW, "", WS_TABSTOP | BS_PUSHBUTTON as u32, ID_STOP);
         EnableWindow(stop, 0);
         a.btn_stop.set(stop);
 
@@ -454,8 +477,8 @@ unsafe fn create_children(a: &App, hinst: HINSTANCE) {
             (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as usize,
             (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize,
         );
-        for (i, (name, w)) in [("Путь", 420), ("Значение", 500)].iter().enumerate() {
-            let mut t = wide(name);
+        for (i, w) in [420, 500].iter().enumerate() {
+            let mut t = wide("");
             let mut col: LVCOLUMNW = std::mem::zeroed();
             col.mask = LVCF_TEXT | LVCF_WIDTH;
             col.cx = a.s(*w);
@@ -467,6 +490,191 @@ unsafe fn create_children(a: &App, hinst: HINSTANCE) {
 
         let status = child(a, hinst, 0, STATUSCLASSNAMEW, "", SBARS_SIZEGRIP, ID_STATUS);
         a.status.set(status);
+        relabel(a);
+    }
+}
+
+/// Подписи элементов на текущем языке.
+unsafe fn relabel(a: &App) {
+    unsafe {
+        let cue = wide(&tr!("Пошук (Enter)…", "Поиск (Enter)…", "Search (Enter)…"));
+        send(a.search.get(), EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
+        set_text(a.chk_case.get(), &tr!("Регістр", "Регистр", "Match case"));
+        set_text(a.chk_word.get(), &tr!("Слово", "Слово", "Whole word"));
+        set_text(a.chk_regex.get(), "Regex");
+        set_text(a.btn_find.get(), &tr!("Знайти", "Найти", "Find"));
+        set_text(a.btn_stop.get(), &tr!("Стоп", "Стоп", "Stop"));
+        let scope = a.scope.get();
+        let sel = send(scope, CB_GETCURSEL, 0, 0).max(0);
+        send(scope, CB_RESETCONTENT, 0, 0);
+        for s in [tr!("Скрізь", "Везде", "Everywhere"), tr!("Ключі", "Ключи", "Keys"), tr!("Значення", "Значения", "Values")] {
+            let w = wide(&s);
+            send(scope, CB_ADDSTRING, 0, w.as_ptr() as isize);
+        }
+        send(scope, CB_SETCURSEL, sel as usize, 0);
+        for (i, name) in [tr!("Шлях", "Путь", "Path"), tr!("Значення", "Значение", "Value")].iter().enumerate() {
+            let mut t = wide(name);
+            let mut col: LVCOLUMNW = std::mem::zeroed();
+            col.mask = LVCF_TEXT;
+            col.pszText = t.as_mut_ptr();
+            send(a.results.get(), LVM_SETCOLUMNW, i, &col as *const _ as isize);
+        }
+        a.hit_cache.borrow_mut().clear();
+        InvalidateRect(a.results.get(), std::ptr::null(), 1);
+    }
+}
+
+// ---------- настройки: язык и тема ----------
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThemeChoice {
+    Auto,
+    Light,
+    Dark,
+}
+
+struct Settings {
+    /// None — как в системе.
+    lang: Option<Lang>,
+    theme: ThemeChoice,
+}
+
+fn settings_file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("JView").join("settings.txt"))
+}
+
+fn load_settings() -> Settings {
+    let mut st = Settings { lang: None, theme: ThemeChoice::Auto };
+    if let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) {
+        for line in text.lines() {
+            match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
+                Some(("lang", v)) => st.lang = Lang::from_code(v),
+                Some(("theme", "light")) => st.theme = ThemeChoice::Light,
+                Some(("theme", "dark")) => st.theme = ThemeChoice::Dark,
+                _ => {}
+            }
+        }
+    }
+    st
+}
+
+fn save_settings(st: &Settings) {
+    if let Some(f) = settings_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let theme = match st.theme {
+            ThemeChoice::Auto => "auto",
+            ThemeChoice::Light => "light",
+            ThemeChoice::Dark => "dark",
+        };
+        let lang = st.lang.map_or("auto", |l| l.code());
+        let _ = std::fs::write(f, format!("lang={lang}\ntheme={theme}\n"));
+    }
+}
+
+/// Язык интерфейса Windows → наш (украинский, русский, иначе английский).
+fn system_lang() -> Lang {
+    match unsafe { GetUserDefaultUILanguage() } & 0x3ff {
+        0x22 => Lang::Uk,
+        0x19 | 0x23 => Lang::Ru,
+        _ => Lang::En,
+    }
+}
+
+fn effective_lang(st: &Settings) -> Lang {
+    st.lang.unwrap_or_else(system_lang)
+}
+
+fn set_language(a: &Rc<App>, l: Option<Lang>) {
+    a.settings.borrow_mut().lang = l;
+    save_settings(&a.settings.borrow());
+    i18n::set_lang(effective_lang(&a.settings.borrow()));
+    unsafe {
+        build_menu(a);
+        relabel(a);
+        if a.dark.get() {
+            DrawMenuBar(a.hwnd.get());
+        }
+    }
+    refresh_status(a);
+}
+
+fn set_theme_choice(a: &App, t: ThemeChoice) {
+    a.settings.borrow_mut().theme = t;
+    save_settings(&a.settings.borrow());
+    unsafe { apply_theme(a) };
+}
+
+/// Применить тему ко всем элементам окна.
+unsafe fn apply_theme(a: &App) {
+    unsafe {
+        let is_dark = match a.settings.borrow().theme {
+            ThemeChoice::Dark => true,
+            ThemeChoice::Light => false,
+            ThemeChoice::Auto => theme::system_prefers_dark(),
+        };
+        a.dark.set(is_dark);
+        for b in [a.br_bg.get(), a.br_panel.get(), a.br_hot.get()] {
+            if !b.is_null() {
+                DeleteObject(b as HGDIOBJ);
+            }
+        }
+        let (bg, panel, hot) = if is_dark {
+            (dark::BG, dark::PANEL, dark::HOT)
+        } else {
+            (GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_HIGHLIGHT))
+        };
+        a.br_bg.set(CreateSolidBrush(bg));
+        a.br_panel.set(CreateSolidBrush(panel));
+        a.br_hot.set(CreateSolidBrush(hot));
+
+        let hwnd = a.hwnd.get();
+        let sys_dark = is_dark && theme::dark_supported();
+        theme::set_app_dark(is_dark);
+        theme::allow_dark(hwnd, is_dark);
+        theme::title_bar(hwnd, is_dark);
+
+        // системные темы элементов (тёмные — только Windows 10 1903+)
+        for h in [a.tree.get(), a.results.get(), a.value.get(), a.btn_find.get(), a.btn_stop.get()] {
+            theme::allow_dark(h, is_dark);
+            theme::set_theme(h, Some(if sys_dark { "DarkMode_Explorer" } else { "Explorer" }));
+        }
+        for h in [a.search.get(), a.scope.get()] {
+            theme::allow_dark(h, is_dark);
+            if sys_dark {
+                theme::set_theme(h, Some("DarkMode_CFD"));
+            } else {
+                theme::set_theme(h, None);
+            }
+        }
+        let header = send(a.results.get(), LVM_GETHEADER, 0, 0) as HWND;
+        if !header.is_null() {
+            theme::allow_dark(header, is_dark);
+            if sys_dark {
+                theme::set_theme(header, Some("DarkMode_ItemsView"));
+            } else {
+                theme::set_theme(header, None);
+            }
+        }
+        // флажки и строка состояния: в тёмной теме — без системной темы, чтобы цвета применились
+        for h in [a.chk_case.get(), a.chk_word.get(), a.chk_regex.get(), a.status.get()] {
+            theme::set_theme(h, if is_dark { Some("") } else { None });
+        }
+        send(a.status.get(), SB_SETBKCOLOR, 0, if is_dark { dark::PANEL as isize } else { CLR_DEFAULT as isize });
+
+        // цвета дерева и списка
+        let tree = a.tree.get();
+        send(tree, TVM_SETBKCOLOR, 0, if is_dark { dark::BG as isize } else { -1 });
+        send(tree, TVM_SETTEXTCOLOR, 0, if is_dark { dark::TEXT as isize } else { -1 });
+        send(tree, TVM_SETLINECOLOR, 0, if is_dark { dark::LINE as isize } else { CLR_DEFAULT as isize });
+        let res = a.results.get();
+        let (lbg, ltext) = if is_dark { (dark::BG, dark::TEXT) } else { (GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)) };
+        send(res, LVM_SETBKCOLOR, 0, lbg as isize);
+        send(res, LVM_SETTEXTBKCOLOR, 0, lbg as isize);
+        send(res, LVM_SETTEXTCOLOR, 0, ltext as isize);
+
+        update_enc_menu(a);
+        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+        DrawMenuBar(hwnd);
     }
 }
 
@@ -486,45 +694,64 @@ unsafe fn build_menu(a: &App) {
 
         let bar = CreateMenu();
         let file = CreatePopupMenu();
-        add(file, CMD_OPEN, "&Открыть…\tCtrl+O");
-        add(file, CMD_REOPEN, "Открыть &заново\tF5");
+        add(file, CMD_OPEN, &tr!("&Відкрити…\tCtrl+O", "&Открыть…\tCtrl+O", "&Open…\tCtrl+O"));
+        add(file, CMD_REOPEN, &tr!("Відкрити &знову\tF5", "Открыть &заново\tF5", "&Reopen\tF5"));
         let recent = CreatePopupMenu();
-        popup(file, recent, "&Недавние файлы");
+        popup(file, recent, &tr!("&Нещодавні файли", "&Недавние файлы", "Recent &files"));
         a.menu_recent.set(recent);
         let enc = CreatePopupMenu();
-        add(enc, CMD_ENC_AUTO, "Автоопределение");
+        add(enc, CMD_ENC_AUTO, &tr!("Автовизначення", "Автоопределение", "Auto-detect"));
         sep(enc);
         for (i, l) in COMMON_LABELS.iter().enumerate() {
             add(enc, CMD_ENC_BASE + i as u16, l);
         }
-        popup(file, enc, "&Кодировка");
+        popup(file, enc, &tr!("&Кодування", "&Кодировка", "&Encoding"));
         a.menu_enc.set(enc);
         sep(file);
-        add(file, CMD_EXIT, "&Выход");
-        popup(bar, file, "&Файл");
+        add(file, CMD_EXIT, &tr!("Ви&хід", "&Выход", "E&xit"));
+        popup(bar, file, &tr!("&Файл", "&Файл", "&File"));
 
         let edit = CreatePopupMenu();
-        add(edit, CMD_COPY_VALUE, "Копировать &значение\tCtrl+C");
-        add(edit, CMD_COPY_PATH, "Копировать &путь\tCtrl+Shift+C");
-        add(edit, CMD_COPY_KEY, "Копировать &ключ");
+        add(edit, CMD_COPY_VALUE, &tr!("Копіювати &значення\tCtrl+C", "Копировать &значение\tCtrl+C", "Copy &value\tCtrl+C"));
+        add(edit, CMD_COPY_PATH, &tr!("Копіювати &шлях\tCtrl+Shift+C", "Копировать &путь\tCtrl+Shift+C", "Copy &path\tCtrl+Shift+C"));
+        add(edit, CMD_COPY_KEY, &tr!("Копіювати &ключ", "Копировать &ключ", "Copy &key"));
         sep(edit);
-        add(edit, CMD_FIND, "&Найти\tCtrl+F");
-        add(edit, CMD_NEXT, "Следующее совпадение\tF3");
-        add(edit, CMD_PREV, "Предыдущее совпадение\tShift+F3");
+        add(edit, CMD_FIND, &tr!("З&найти\tCtrl+F", "&Найти\tCtrl+F", "&Find\tCtrl+F"));
+        add(edit, CMD_NEXT, &tr!("Наступний збіг\tF3", "Следующее совпадение\tF3", "Next match\tF3"));
+        add(edit, CMD_PREV, &tr!("Попередній збіг\tShift+F3", "Предыдущее совпадение\tShift+F3", "Previous match\tShift+F3"));
         sep(edit);
-        add(edit, CMD_GOTO_ERROR, "Перейти к &ошибке в файле");
-        popup(bar, edit, "&Правка");
+        add(edit, CMD_GOTO_ERROR, &tr!("Перейти до &помилки у файлі", "Перейти к &ошибке в файле", "Go to &error in file"));
+        popup(bar, edit, &tr!("&Редагування", "&Правка", "&Edit"));
 
         let view = CreatePopupMenu();
-        add(view, CMD_WRAP, "&Перенос строк в значении");
-        popup(bar, view, "&Вид");
+        add(view, CMD_WRAP, &tr!("&Перенесення рядків у значенні", "&Перенос строк в значении", "&Wrap lines in value"));
+        sep(view);
+        let lang = CreatePopupMenu();
+        add(lang, CMD_LANG_AUTO, &tr!("Як у системі", "Как в системе", "System default"));
+        sep(lang);
+        for (i, l) in Lang::ALL.iter().enumerate() {
+            add(lang, CMD_LANG_BASE + i as u16, l.native_name());
+        }
+        popup(view, lang, &tr!("&Мова (Language)", "&Язык (Language)", "&Language"));
+        let th = CreatePopupMenu();
+        add(th, CMD_THEME_AUTO, &tr!("Як у системі", "Как в системе", "System default"));
+        add(th, CMD_THEME_LIGHT, &tr!("Світла", "Светлая", "Light"));
+        add(th, CMD_THEME_DARK, &tr!("Темна", "Тёмная", "Dark"));
+        popup(view, th, &tr!("&Тема", "&Тема", "&Theme"));
+        popup(bar, view, &tr!("&Вигляд", "&Вид", "&View"));
         a.menu_view.set(view);
+        a.menu_lang.set(lang);
+        a.menu_theme.set(th);
 
         let help = CreatePopupMenu();
-        add(help, CMD_ABOUT, "&О программе");
-        popup(bar, help, "&Справка");
+        add(help, CMD_ABOUT, &tr!("&Про програму", "&О программе", "&About"));
+        popup(bar, help, &tr!("&Довідка", "&Справка", "&Help"));
 
+        let old = GetMenu(a.hwnd.get());
         SetMenu(a.hwnd.get(), bar);
+        if !old.is_null() {
+            DestroyMenu(old);
+        }
         rebuild_recent_menu(a);
         update_enc_menu(a);
     }
@@ -538,7 +765,7 @@ unsafe fn rebuild_recent_menu(a: &App) {
         }
         let recent = a.recent.borrow();
         if recent.is_empty() {
-            let w = wide("(пусто)");
+            let w = wide(&tr!("(порожньо)", "(пусто)", "(empty)"));
             AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w.as_ptr());
         }
         for (i, p) in recent.iter().enumerate() {
@@ -558,6 +785,15 @@ unsafe fn update_enc_menu(a: &App) {
             CheckMenuItem(m, (CMD_ENC_BASE + i as u16) as u32, MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED });
         }
         CheckMenuItem(a.menu_view.get(), CMD_WRAP as u32, MF_BYCOMMAND | if a.wrap.get() { MF_CHECKED } else { MF_UNCHECKED });
+        let ck = |on: bool| MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED };
+        let st = a.settings.borrow();
+        CheckMenuItem(a.menu_lang.get(), CMD_LANG_AUTO as u32, ck(st.lang.is_none()));
+        for (i, l) in Lang::ALL.iter().enumerate() {
+            CheckMenuItem(a.menu_lang.get(), (CMD_LANG_BASE + i as u16) as u32, ck(st.lang == Some(*l)));
+        }
+        CheckMenuItem(a.menu_theme.get(), CMD_THEME_AUTO as u32, ck(st.theme == ThemeChoice::Auto));
+        CheckMenuItem(a.menu_theme.get(), CMD_THEME_LIGHT as u32, ck(st.theme == ThemeChoice::Light));
+        CheckMenuItem(a.menu_theme.get(), CMD_THEME_DARK as u32, ck(st.theme == ThemeChoice::Dark));
     }
 }
 
@@ -670,7 +906,8 @@ fn open_path(a: &Rc<App>, path: PathBuf) {
     stop_search(a);
     clear_document(a);
     *a.path.borrow_mut() = Some(path.clone());
-    a.set_status(0, &format!("Открытие {}…", path.display()));
+    let shown = path.display();
+    a.set_status(0, &tr!("Відкриття {shown}…", "Открытие {shown}…", "Opening {shown}…"));
     let enc = a.enc_override.borrow().clone();
     let job = a.open_job.clone();
     job.lock().unwrap().path = path.clone();
@@ -712,6 +949,39 @@ fn clear_document(a: &App) {
     }
 }
 
+fn open_hint() -> String {
+    tr!(
+        "Відкрийте файл: Ctrl+O або перетягніть його у вікно",
+        "Откройте файл: Ctrl+O или перетащите его в окно",
+        "Open a file: Ctrl+O or drag it into the window"
+    )
+}
+
+/// Кодировка и размер файла в строке состояния.
+fn file_status(a: &App, doc: &Document) {
+    a.set_status(3, &doc.encoding.encoding.name());
+    let mut info = human_size(doc.file_size);
+    if doc.is_multi_root() {
+        let n = doc.index.root.child_count;
+        info += &tr!(", {n} рядків", ", {n} строк", ", {n} lines");
+    }
+    a.set_status(4, &info);
+}
+
+/// Перерисовать тексты строки состояния (после смены языка).
+fn refresh_status(a: &App) {
+    match a.doc() {
+        Some(doc) => {
+            file_status(a, &doc);
+            unsafe { on_selchanged(a) };
+            if a.show_results.get() && a.search_cancel.borrow().is_none() {
+                on_search_update(a, true);
+            }
+        }
+        None => a.set_status(0, &open_hint()),
+    }
+}
+
 fn on_open_done(a: &Rc<App>) {
     a.opening.set(false);
     let (path, res) = {
@@ -739,24 +1009,28 @@ fn on_open_done(a: &Rc<App>) {
                 }
                 SetFocus(a.tree.get());
             }
-            a.set_status(3, &doc.encoding.encoding.name());
-            let mut info = human_size(doc.file_size);
-            if doc.is_multi_root() {
-                info = format!("{info}, {} строк", doc.index.root.child_count);
-            }
-            a.set_status(4, &info);
+            file_status(a, &doc);
+            let shown = path.display();
             if doc.file_size == 0 || doc.index.root.child_count == 0 {
-                a.set_status(0, "Файл пустой — в нём нет данных");
-                message(a, &format!("Файл пустой — в нём нет данных:\n{}", path.display()), MB_ICONINFORMATION);
+                a.set_status(0, &tr!("Файл порожній — у ньому немає даних", "Файл пустой — в нём нет данных", "The file is empty — it contains no data"));
+                message(
+                    a,
+                    &tr!("Файл порожній — у ньому немає даних:\n{shown}", "Файл пустой — в нём нет данных:\n{shown}", "The file is empty — it contains no data:\n{shown}"),
+                    MB_ICONINFORMATION,
+                );
             } else if let Some(e) = &doc.index.error {
-                a.set_status(0, &format!("Ошибка в позиции {}: {} (показано до неё)", e.offset, e.message));
-            } else {
-                a.set_status(0, &format!("Открыт: {}", path.display()));
+                let (off, msg) = (e.offset, &e.message);
+                a.set_status(0, &tr!("Помилка в позиції {off}: {msg} (показано до неї)", "Ошибка в позиции {off}: {msg} (показано до неё)", "Error at offset {off}: {msg} (shown up to it)"));
             }
         }
         Some(Err(e)) => {
-            a.set_status(0, &format!("Не удалось открыть: {e}"));
-            message(a, &format!("Не удалось открыть файл:\n{}\n\n{e}", path.display()), MB_ICONERROR);
+            let shown = path.display();
+            a.set_status(0, &tr!("Не вдалося відкрити: {e}", "Не удалось открыть: {e}", "Could not open: {e}"));
+            message(
+                a,
+                &tr!("Не вдалося відкрити файл:\n{shown}\n\n{e}", "Не удалось открыть файл:\n{shown}\n\n{e}", "Could not open the file:\n{shown}\n\n{e}"),
+                MB_ICONERROR,
+            );
         }
         None => {}
     }
@@ -771,9 +1045,13 @@ fn message(a: &App, text: &str, icon: u32) {
 unsafe fn choose_file(a: &App) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 32768];
-        let filter: Vec<u16> = "JSON / NDJSON (*.json;*.jsonl;*.ndjson;*.geojson)\0*.json;*.jsonl;*.ndjson;*.geojson\0Все файлы (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+        let filter: Vec<u16> = tr!(
+            "JSON / NDJSON (*.json;*.jsonl;*.ndjson;*.geojson)\0*.json;*.jsonl;*.ndjson;*.geojson\0Усі файли (*.*)\0*.*\0\0",
+            "JSON / NDJSON (*.json;*.jsonl;*.ndjson;*.geojson)\0*.json;*.jsonl;*.ndjson;*.geojson\0Все файлы (*.*)\0*.*\0\0",
+            "JSON / NDJSON (*.json;*.jsonl;*.ndjson;*.geojson)\0*.json;*.jsonl;*.ndjson;*.geojson\0All files (*.*)\0*.*\0\0"
+        )
+        .encode_utf16()
+        .collect();
         let mut ofn: OPENFILENAMEW = std::mem::zeroed();
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = a.hwnd.get();
@@ -946,14 +1224,22 @@ unsafe fn copy_cmd(a: &App, what: u16) {
                 Some(t) => t,
                 None => {
                     if matches!(n, Node::Value { .. }) {
-                        message(a, "Значение больше 256 МБ — слишком велико для буфера обмена.", MB_ICONWARNING);
+                        message(
+                            a,
+                            &tr!(
+                                "Значення більше 256 МБ — завелике для буфера обміну.",
+                                "Значение больше 256 МБ — слишком велико для буфера обмена.",
+                                "The value is larger than 256 MB — too large for the clipboard."
+                            ),
+                            MB_ICONWARNING,
+                        );
                     }
                     return;
                 }
             },
         };
         set_clipboard(a, &text);
-        a.set_status(1, "Скопировано");
+        a.set_status(1, &tr!("Скопійовано", "Скопировано", "Copied"));
     }
 }
 
@@ -970,8 +1256,12 @@ unsafe fn tree_context_menu(a: &App) {
             send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, item);
         }
         let m = CreatePopupMenu();
-        for (id, t) in [(CMD_COPY_VALUE, "Копировать значение"), (CMD_COPY_PATH, "Копировать путь"), (CMD_COPY_KEY, "Копировать ключ")] {
-            let w = wide(t);
+        for (id, t) in [
+            (CMD_COPY_VALUE, tr!("Копіювати значення", "Копировать значение", "Copy value")),
+            (CMD_COPY_PATH, tr!("Копіювати шлях", "Копировать путь", "Copy path")),
+            (CMD_COPY_KEY, tr!("Копіювати ключ", "Копировать ключ", "Copy key")),
+        ] {
+            let w = wide(&t);
             AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
         }
         TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, a.hwnd.get(), std::ptr::null());
@@ -1009,7 +1299,7 @@ fn start_search(a: &Rc<App>) {
         }
     };
     if let Err(e) = search::build_regex(&opts) {
-        message(a, &format!("Ошибка в запросе:\n{e}"), MB_ICONWARNING);
+        message(a, &tr!("Помилка в запиті:\n{e}", "Ошибка в запросе:\n{e}", "Query error:\n{e}"), MB_ICONWARNING);
         return;
     }
     stop_search(a);
@@ -1030,7 +1320,7 @@ fn start_search(a: &Rc<App>) {
     let progress = a.search_progress.clone();
     let end_slot = a.search_end.clone();
     let hwnd = a.hwnd.get() as isize;
-    a.set_status(2, "Поиск…");
+    a.set_status(2, &tr!("Пошук…", "Поиск…", "Searching…"));
     std::thread::spawn(move || {
         let v = doc.view();
         let mut first = true;
@@ -1065,17 +1355,17 @@ fn on_search_update(a: &App, done: bool) {
         *a.search_cancel.borrow_mut() = None;
         let end = *a.search_end.lock().unwrap();
         let tail = match end {
-            Some(SearchEnd::Limit(_)) => format!(" (показаны первые {MAX_HITS})"),
-            Some(SearchEnd::Cancelled) => " (остановлено)".into(),
+            Some(SearchEnd::Limit(_)) => tr!(" (показано перші {MAX_HITS})", " (показаны первые {MAX_HITS})", " (first {MAX_HITS} shown)"),
+            Some(SearchEnd::Cancelled) => tr!(" (зупинено)", " (остановлено)", " (stopped)"),
             _ => String::new(),
         };
-        a.set_status(2, &format!("Найдено: {n}{tail}"));
+        a.set_status(2, &tr!("Знайдено: {n}{tail}", "Найдено: {n}{tail}", "Found: {n}{tail}"));
         if n > 0 && unsafe { send(a.results.get(), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) } < 0 {
             select_result(a, 0);
         }
     } else {
         let pct = if t > 0 { d * 100 / t } else { 0 };
-        a.set_status(2, &format!("Поиск… {pct}%, найдено {n}"));
+        a.set_status(2, &tr!("Пошук… {pct}%, знайдено {n}", "Поиск… {pct}%, найдено {n}", "Searching… {pct}%, found {n}"));
     }
 }
 
@@ -1130,6 +1420,67 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         match msg {
+            WM_ERASEBKGND => {
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                FillRect(wp as HDC, &rc, a.br_panel.get());
+                1
+            }
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN if a.dark.get() => {
+                let hdc = wp as HDC;
+                let ctl = lp as HWND;
+                // флажки и кнопки стоят на панели, поля ввода — на фоне редактора
+                let on_panel = [a.chk_case.get(), a.chk_word.get(), a.chk_regex.get(), a.btn_find.get(), a.btn_stop.get()].contains(&ctl);
+                let (bg, br, fg) = if on_panel { (dark::PANEL, a.br_panel.get(), dark::PANEL_TEXT) } else { (dark::BG, a.br_bg.get(), dark::TEXT) };
+                SetTextColor(hdc, fg);
+                SetBkColor(hdc, bg);
+                br as LRESULT
+            }
+            WM_DRAWITEM => {
+                let dis = &*(lp as *const DRAWITEMSTRUCT);
+                if dis.CtlID as i32 != ID_STATUS {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+                let text = a.status_texts.borrow().get(dis.itemData).cloned().unwrap_or_default();
+                let mut rc = dis.rcItem;
+                if a.dark.get() {
+                    FillRect(dis.hDC, &rc, a.br_panel.get());
+                }
+                rc.left += a.s(4);
+                rc.right -= a.s(2);
+                SetBkMode(dis.hDC, TRANSPARENT as i32);
+                SetTextColor(dis.hDC, if a.dark.get() { dark::PANEL_TEXT } else { GetSysColor(COLOR_BTNTEXT) });
+                let w: Vec<u16> = text.encode_utf16().collect();
+                DrawTextW(dis.hDC, w.as_ptr(), w.len() as i32, &mut rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                1
+            }
+            theme::WM_UAHDRAWMENU if a.dark.get() => {
+                theme::draw_menubar(hwnd, lp, a.br_panel.get());
+                0
+            }
+            theme::WM_UAHDRAWMENUITEM if a.dark.get() => {
+                theme::draw_menuitem(lp, a.br_panel.get(), a.br_hot.get());
+                0
+            }
+            WM_NCPAINT | WM_NCACTIVATE if a.dark.get() => {
+                let r = DefWindowProcW(hwnd, msg, wp, lp);
+                theme::cover_menubar_line(hwnd, a.br_panel.get());
+                r
+            }
+            WM_SETTINGCHANGE => {
+                // пользователь переключил тему Windows
+                if lp != 0 && a.settings.borrow().theme == ThemeChoice::Auto {
+                    let p = lp as *const u16;
+                    let mut n = 0;
+                    while *p.add(n) != 0 && n < 64 {
+                        n += 1;
+                    }
+                    if String::from_utf16_lossy(std::slice::from_raw_parts(p, n)) == "ImmersiveColorSet" {
+                        apply_theme(&a);
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_SIZE => {
                 layout(&a);
                 0
@@ -1227,23 +1578,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 reveal(&a, o.saturating_sub(1));
                                 SetFocus(a.tree.get());
                             }
-                            None => message(&a, "В файле нет ошибок.", MB_ICONINFORMATION),
+                            None => message(&a, &tr!("У файлі немає помилок.", "В файле нет ошибок.", "The file has no errors."), MB_ICONINFORMATION),
                         }
                     }
                     CMD_WRAP => {
                         a.wrap.set(!a.wrap.get());
                         create_value_edit(&a);
                         layout(&a);
-                        update_enc_menu(&a);
+                        apply_theme(&a);
                     }
                     CMD_ABOUT => message(
                         &a,
-                        &format!(
-                            "JView {}\n\nПросмотрщик огромных JSON-файлов.\nДерево, поиск, кодировки, файлы в несколько гигабайт.\n\nCtrl+O — открыть, Ctrl+F — поиск, F3 — следующее совпадение.\n\nhttps://github.com/alexsumf-blip/jview",
-                            jview_core::version()
-                        ),
+                        &{
+                            let ver = jview_core::version();
+                            tr!(
+                                "JView {ver}\n\nПереглядач величезних JSON-файлів.\nДерево, пошук, кодування, файли на кілька гігабайт.\n\nCtrl+O — відкрити, Ctrl+F — пошук, F3 — наступний збіг.\n\nhttps://github.com/alexsumf-blip/jview",
+                                "JView {ver}\n\nПросмотрщик огромных JSON-файлов.\nДерево, поиск, кодировки, файлы в несколько гигабайт.\n\nCtrl+O — открыть, Ctrl+F — поиск, F3 — следующее совпадение.\n\nhttps://github.com/alexsumf-blip/jview",
+                                "JView {ver}\n\nViewer for huge JSON files.\nTree, search, encodings, multi-gigabyte files.\n\nCtrl+O — open, Ctrl+F — search, F3 — next match.\n\nhttps://github.com/alexsumf-blip/jview"
+                            )
+                        },
                         MB_ICONINFORMATION,
                     ),
+                    CMD_LANG_AUTO => set_language(&a, None),
+                    _ if (CMD_LANG_BASE..CMD_LANG_BASE + Lang::ALL.len() as u16).contains(&id) => {
+                        set_language(&a, Some(Lang::ALL[(id - CMD_LANG_BASE) as usize]))
+                    }
+                    CMD_THEME_AUTO => set_theme_choice(&a, ThemeChoice::Auto),
+                    CMD_THEME_LIGHT => set_theme_choice(&a, ThemeChoice::Light),
+                    CMD_THEME_DARK => set_theme_choice(&a, ThemeChoice::Dark),
                     CMD_ENC_AUTO => {
                         *a.enc_override.borrow_mut() = None;
                         update_enc_menu(&a);
@@ -1312,7 +1674,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             WM_OPEN_PROGRESS => {
-                let phase = ["Проверка кодировки", "Перекодирование", "Индексация"][wp.min(2)];
+                let phase = match wp {
+                    0 => tr!("Перевірка кодування", "Проверка кодировки", "Checking encoding"),
+                    1 => tr!("Перекодування", "Перекодирование", "Converting encoding"),
+                    _ => tr!("Індексація", "Индексация", "Indexing"),
+                };
                 a.set_status(0, &format!("{phase}… {}%", lp / 10));
                 0
             }

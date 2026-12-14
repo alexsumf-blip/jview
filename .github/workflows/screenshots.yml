@@ -29,8 +29,10 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       - run: cargo build --release
       - run: target/release/jview-cli.exe gen sample.json 20 records
-      - name: Съёмка
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/screens/windows.ps1 -Exe target/release/JView.exe -Json sample.json -Out shots
+      - name: Съёмка (светлая тема)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/screens/windows.ps1 -Exe target/release/JView.exe -Json sample.json -Out shots -Lang ru -Theme light -Prefix windows
+      - name: Съёмка (тёмная тема)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/screens/windows.ps1 -Exe target/release/JView.exe -Json sample.json -Out shots -Lang ru -Theme dark -Prefix windows-dark
       - uses: actions/upload-artifact@v4
         with:
           name: shots-windows

@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod theme;
 
 fn main() {
     #[cfg(windows)]
