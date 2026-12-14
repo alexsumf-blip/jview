@@ -19,6 +19,7 @@
     <string name="menu_goto_error">Перейти до помилки</string>
     <string name="menu_language">Мова…</string>
     <string name="menu_theme">Тема…</string>
+    <string name="menu_decode_unicode">Розкодовувати \\uXXXX у значенні</string>
     <string name="menu_about">Про програму</string>
     <string name="no_file_passed">Застосунок не передав файл</string>
     <string name="nothing_shared">Застосунок не передав ні файлу, ні тексту</string>

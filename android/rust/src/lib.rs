@@ -8,7 +8,7 @@
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JLongArray, JObject, JString, JValue};
-use jni::sys::{jint, jlong, jlongArray, jstring};
+use jni::sys::{jboolean, jint, jlong, jlongArray, jstring};
 use jview_core::outline::{self, Node};
 use jview_core::{search, Child, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions, Span, ValueKind, View};
 use std::collections::HashMap;
@@ -298,8 +298,16 @@ pub extern "system" fn Java_com_jview_app_Native_expand<'l>(mut env: JNIEnv<'l>,
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_jview_app_Native_value<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, node: JLongArray<'l>, max_bytes: jint) -> jstring {
-    let t = with_node(&mut env, h, &node, |v, n| outline::value_text(v, n, max_bytes.max(1024) as usize)).unwrap_or_default();
+pub extern "system" fn Java_com_jview_app_Native_value<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    h: jlong,
+    node: JLongArray<'l>,
+    max_bytes: jint,
+    decode_unicode: jboolean,
+) -> jstring {
+    let decode = decode_unicode != 0;
+    let t = with_node(&mut env, h, &node, |v, n| outline::value_text_ex(v, n, max_bytes.max(1024) as usize, decode)).unwrap_or_default();
     ret_str(&mut env, &t)
 }
 

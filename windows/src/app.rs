@@ -54,6 +54,7 @@ const CMD_FIND: u16 = 1020;
 const CMD_NEXT: u16 = 1021;
 const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
+const CMD_DECODE_UNICODE: u16 = 1024;
 const CMD_ABOUT: u16 = 1030;
 const CMD_SAVE_DOC: u16 = 1040;
 const CMD_SAVE_NODE: u16 = 1041;
@@ -649,6 +650,8 @@ struct Settings {
     /// None — как в системе.
     lang: Option<Lang>,
     theme: ThemeChoice,
+    /// Раскодировать \uXXXX в просмотре объектов и массивов.
+    decode_unicode: bool,
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -656,13 +659,14 @@ fn settings_file() -> Option<PathBuf> {
 }
 
 fn load_settings() -> Settings {
-    let mut st = Settings { lang: None, theme: ThemeChoice::Auto };
+    let mut st = Settings { lang: None, theme: ThemeChoice::Auto, decode_unicode: true };
     if let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) {
         for line in text.lines() {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
                 Some(("lang", v)) => st.lang = Lang::from_code(v),
                 Some(("theme", "light")) => st.theme = ThemeChoice::Light,
                 Some(("theme", "dark")) => st.theme = ThemeChoice::Dark,
+                Some(("decode_unicode", v)) => st.decode_unicode = v != "0",
                 _ => {}
             }
         }
@@ -679,7 +683,8 @@ fn save_settings(st: &Settings) {
             ThemeChoice::Dark => "dark",
         };
         let lang = st.lang.map_or("auto", |l| l.code());
-        let _ = std::fs::write(f, format!("lang={lang}\ntheme={theme}\n"));
+        let du = if st.decode_unicode { 1 } else { 0 };
+        let _ = std::fs::write(f, format!("lang={lang}\ntheme={theme}\ndecode_unicode={du}\n"));
     }
 }
 
@@ -856,6 +861,7 @@ unsafe fn build_menu(a: &App) {
 
         let view = CreatePopupMenu();
         add(view, CMD_WRAP, &tr!("&Перенесення рядків у значенні", "&Перенос строк в значении", "&Wrap lines in value"));
+        add(view, CMD_DECODE_UNICODE, &tr!("&Розкодовувати \\uXXXX у значенні", "&Раскодировать \\uXXXX в значении", "&Decode \\uXXXX in value"));
         sep(view);
         let lang = CreatePopupMenu();
         add(lang, CMD_LANG_AUTO, &tr!("Як у системі", "Как в системе", "System default"));
@@ -921,6 +927,7 @@ unsafe fn update_enc_menu(a: &App) {
             CheckMenuItem(a.menu_assoc.get(), (CMD_ASSOC_BASE + i as u16) as u32, ck(crate::assoc::is_registered(ext)));
         }
         let st = a.settings.borrow();
+        CheckMenuItem(a.menu_view.get(), CMD_DECODE_UNICODE as u32, ck(st.decode_unicode));
         CheckMenuItem(a.menu_lang.get(), CMD_LANG_AUTO as u32, ck(st.lang.is_none()));
         for (i, l) in Lang::ALL.iter().enumerate() {
             CheckMenuItem(a.menu_lang.get(), (CMD_LANG_BASE + i as u16) as u32, ck(st.lang == Some(*l)));
@@ -1274,7 +1281,8 @@ unsafe fn on_selchanged(a: &App) {
         let Some(doc) = a.doc() else { return };
         let Some(n) = selected_node(a) else { return };
         let v = doc.view();
-        let text = crlf(&outline::value_text(&v, &n, VALUE_MAX_BYTES));
+        let decode = a.settings.borrow().decode_unicode;
+        let text = crlf(&outline::value_text_ex(&v, &n, VALUE_MAX_BYTES, decode));
         set_text(a.value.get(), &text);
         a.set_status(0, &outline::node_path(&v, &n));
         a.set_status(1, &outline::describe(&v, &n));
@@ -1872,6 +1880,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                             None => message(&a, &tr!("У файлі немає помилок.", "В файле нет ошибок.", "The file has no errors."), MB_ICONINFORMATION),
                         }
+                    }
+                    CMD_DECODE_UNICODE => {
+                        let on = !a.settings.borrow().decode_unicode;
+                        a.settings.borrow_mut().decode_unicode = on;
+                        save_settings(&a.settings.borrow());
+                        update_enc_menu(&a);
+                        on_selchanged(&a);
                     }
                     CMD_WRAP => {
                         a.wrap.set(!a.wrap.get());
