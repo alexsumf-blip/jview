@@ -8,7 +8,7 @@
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JLongArray, JObject, JString, JValue};
-use jni::sys::{jint, jlong, jlongArray, jstring};
+use jni::sys::{jboolean, jint, jlong, jlongArray, jstring};
 use jview_core::outline::{self, Node};
 use jview_core::{search, Child, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions, Span, ValueKind, View};
 use std::collections::HashMap;
@@ -21,6 +21,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 struct Session {
     doc: Document,
     hits: Mutex<Vec<search::Hit>>,
+    /// Открытая таблица (окно «Таблица»).
+    table: Mutex<Option<jview_core::table::Table>>,
 }
 
 static SESSIONS: LazyLock<Mutex<HashMap<i64, Arc<Session>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -195,27 +197,35 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
     name: JString<'l>,
     temp_dir: JString<'l>,
     encoding: JString<'l>,
+    zip_entry: JString<'l>,
     listener: JObject<'l>,
 ) -> jlong {
     let name = jstr(&mut env, &name).unwrap_or_default();
+    let zip_entry = jstr(&mut env, &zip_entry).filter(|s| !s.is_empty());
     let temp = jstr(&mut env, &temp_dir);
     let enc = jstr(&mut env, &encoding).filter(|s| !s.is_empty());
     // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
     let file = unsafe { File::from_raw_fd(fd) };
-    let opts = OpenOptions { encoding: enc, temp_dir: temp.map(Into::into) };
+    let opts = OpenOptions { encoding: enc, temp_dir: temp.map(Into::into), zip_entry };
     let r = Document::open_file(file, Path::new(&name), &opts, &mut |ph, d, t| {
         let code = match ph {
             Phase::Detecting => 0,
             Phase::Decoding => 1,
             Phase::Indexing => 2,
+            Phase::Unpacking => 8,
         };
         call_progress(&mut env, &listener, code, d, t)
     });
     match r {
         Ok(doc) => {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            SESSIONS.lock().unwrap().insert(id, Arc::new(Session { doc, hits: Mutex::new(Vec::new()) }));
+            SESSIONS.lock().unwrap().insert(id, Arc::new(Session { doc, hits: Mutex::new(Vec::new()), table: Mutex::new(None) }));
             id
+        }
+        // в ZIP несколько файлов: особое сообщение, Kotlin покажет выбор
+        Err(jview_core::OpenError::ChooseEntry(list)) => {
+            throw(&mut env, &format!("\u{1}ZIP\n{}", list.join("\n")));
+            0
         }
         Err(e) => {
             throw(&mut env, &e.to_string());
@@ -236,6 +246,11 @@ pub extern "system" fn Java_com_jview_app_Native_info<'l>(mut env: JNIEnv<'l>, _
     let d = &s.doc;
     let mut out = String::from("{\"encoding\":");
     json_str(&mut out, &d.encoding.encoding.name());
+    out.push_str(",\"packed\":");
+    match &d.packed {
+        Some(p) => json_str(&mut out, p),
+        None => out.push_str("null"),
+    }
     out.push_str(&format!(
         ",\"size\":{},\"count\":{},\"multi\":{},\"format\":\"{}\",",
         d.file_size,
@@ -298,8 +313,16 @@ pub extern "system" fn Java_com_jview_app_Native_expand<'l>(mut env: JNIEnv<'l>,
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_jview_app_Native_value<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, node: JLongArray<'l>, max_bytes: jint) -> jstring {
-    let t = with_node(&mut env, h, &node, |v, n| outline::value_text(v, n, max_bytes.max(1024) as usize)).unwrap_or_default();
+pub extern "system" fn Java_com_jview_app_Native_value<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    h: jlong,
+    node: JLongArray<'l>,
+    max_bytes: jint,
+    decode_unicode: jboolean,
+) -> jstring {
+    let decode = decode_unicode != 0;
+    let t = with_node(&mut env, h, &node, |v, n| outline::value_text_ex(v, n, max_bytes.max(1024) as usize, decode)).unwrap_or_default();
     ret_str(&mut env, &t)
 }
 
@@ -388,7 +411,7 @@ pub extern "system" fn Java_com_jview_app_Native_positions<'l>(env: JNIEnv<'l>, 
 // ---------- поиск ----------
 
 /// flags: 1 — regex, 2 — учитывать регистр, 4 — целое слово.
-/// scope: 0 — везде, 1 — ключи, 2 — значения.
+/// scope: 0 — везде, 1 — ключи, 2 — значения, 3 — запрос JSONPath / XPath.
 /// Возвращает 0 — готово, 1 — достигнут лимит, 2 — отменено. Ошибка запроса — исключение.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_jview_app_Native_search<'l>(
@@ -411,11 +434,12 @@ pub extern "system" fn Java_com_jview_app_Native_search<'l>(
         scope: match scope {
             1 => Scope::Keys,
             2 => Scope::Values,
+            3 => Scope::Query,
             _ => Scope::All,
         },
         max_results: max_results.max(1) as usize,
     };
-    if let Err(e) = search::build_regex(&opts) {
+    if let Err(e) = search::check(&opts, s.doc.index.xml) {
         throw(&mut env, &format!("Ошибка в запросе: {e}"));
         return 2;
     }
@@ -460,4 +484,163 @@ pub extern "system" fn Java_com_jview_app_Native_hitRow<'l>(mut env: JNIEnv<'l>,
         Some(format!("{path}\t{}", preview.replace(['\t', '\n', '\r'], " ")))
     });
     ret_str(&mut env, &row.unwrap_or_default())
+}
+
+// ---------- сохранение в файл ----------
+
+/// Сохранить документ (node = null) или узел в файл `fd` (владение переходит к нам).
+/// mode: 0 — с отступами, 1 — сжато, 2 — как в файле.
+/// Возвращает 0 — готово, 1 — отменено; ошибка записи — исключение.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_export<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    h: jlong,
+    node: JLongArray<'l>,
+    mode: jint,
+    fd: jint,
+    listener: JObject<'l>,
+) -> jint {
+    // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let Some(s) = session(h) else {
+        throw(&mut env, "no document");
+        return 1;
+    };
+    let mode = jview_core::export::ExportMode::from_code(mode);
+    let v = s.doc.view();
+    let raw = read_longs(&mut env, &node);
+    let n = if raw.is_empty() { None } else { decode(&v, &raw) };
+    let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
+    let r = {
+        let mut progress = |d: u64, t: u64| call_progress(&mut env, &listener, 5, d, t);
+        match &n {
+            Some(n) => jview_core::export::export_node(&v, n, mode, &mut w, &mut progress),
+            None => jview_core::export::export_document(&v, mode, &mut w, &mut progress),
+        }
+    };
+    let r = r.and_then(|done| std::io::Write::flush(&mut w).map(|_| done)).and_then(|done| {
+        let f = w.into_inner().map_err(|e| e.into_error())?;
+        f.sync_all().or(Ok::<(), std::io::Error>(()))?;
+        Ok(done)
+    });
+    match r {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(e) => {
+            throw(&mut env, &e.to_string());
+            1
+        }
+    }
+}
+
+/// Имя файла по умолчанию: «data.pretty.json», «data.min.json»…
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_suggestedName<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, name: JString<'l>, mode: jint, xml: jni::sys::jboolean) -> jstring {
+    let name = jstr(&mut env, &name).unwrap_or_default();
+    let t = jview_core::export::suggested_name(&name, jview_core::export::ExportMode::from_code(mode), xml != 0);
+    ret_str(&mut env, &t)
+}
+
+// ---------- статистика ----------
+
+/// Отчёт о файле (текст на языке интерфейса); null — отменено. Прогресс с phase = 6.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_stats<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, listener: JObject<'l>) -> jstring {
+    let Some(s) = session(h) else { return std::ptr::null_mut() };
+    let st = jview_core::stats::compute(&s.doc.view(), &mut |d, t| call_progress(&mut env, &listener, 6, d, t));
+    match st {
+        Some(st) => ret_str(&mut env, &jview_core::stats::report(&st)),
+        None => std::ptr::null_mut(),
+    }
+}
+
+// ---------- закладки и история ----------
+
+/// Путь узла, значение которого начинается в `offset` ("$.users[5].name").
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_pathAt<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, offset: jlong) -> jstring {
+    let t = session(h)
+        .filter(|s| offset >= 0 && (offset as u64) < s.doc.index.limit)
+        .map(|s| jview_core::nav::path_at(&s.doc.view(), offset as u64))
+        .unwrap_or_default();
+    ret_str(&mut env, &t)
+}
+
+// ---------- таблица ----------
+
+/// Подготовить таблицу для узла (node = null — весь документ NDJSON).
+/// Возвращает число строк или -1, если узел не похож на таблицу.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableOpen<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, node: JLongArray<'l>) -> jlong {
+    let Some(s) = session(h) else { return -1 };
+    let v = s.doc.view();
+    let raw = read_longs(&mut env, &node);
+    let t = match decode(&v, &raw) {
+        Some(n) => jview_core::table::Table::for_node(&v, &n),
+        None => jview_core::table::Table::for_document(&v),
+    };
+    let rows = t.as_ref().map_or(-1, |t| t.rows() as jlong);
+    *s.table.lock().unwrap() = t;
+    rows
+}
+
+/// Заголовки колонок через \t.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableColumns<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong) -> jstring {
+    let t = session(h)
+        .and_then(|s| s.table.lock().unwrap().as_ref().map(|t| t.columns.iter().map(|c| c.name.replace(['\t', '\n'], " ")).collect::<Vec<_>>().join("\t")))
+        .unwrap_or_default();
+    ret_str(&mut env, &t)
+}
+
+/// Строки [first, first+n): ячейки через \t, строки через \n.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableRows<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, first: jlong, n: jint, max_chars: jint) -> jstring {
+    let t = session(h)
+        .and_then(|s| {
+            let g = s.table.lock().unwrap();
+            let t = g.as_ref()?;
+            let v = s.doc.view();
+            let rows = t.row_children(&v, first.max(0) as u64, n.max(0) as usize);
+            Some(
+                rows.iter()
+                    .map(|r| t.cells(&v, r, max_chars.max(1) as usize).iter().map(|c| c.replace(['\t', '\n', '\r'], " ")).collect::<Vec<_>>().join("\t"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        })
+        .unwrap_or_default();
+    ret_str(&mut env, &t)
+}
+
+/// Смещение строки в документе (чтобы показать её в дереве); -1 — нет.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableRowOffset<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, i: jlong) -> jlong {
+    session(h)
+        .and_then(|s| {
+            let g = s.table.lock().unwrap();
+            g.as_ref()?.row_offset(&s.doc.view(), i.max(0) as u64).map(|o| o as jlong)
+        })
+        .unwrap_or(-1)
+}
+
+/// Выгрузить таблицу в CSV в fd (владение переходит к нам). sep — код символа
+/// разделителя, bom — с UTF-8 BOM (для Excel). 0 — готово, 1 — отменено; ошибка — исключение.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableCsv<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, fd: jint, sep: jint, bom: jni::sys::jboolean, listener: JObject<'l>) -> jint {
+    // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    let Some(s) = session(h) else { return 1 };
+    let Some(t) = s.table.lock().unwrap().clone() else { return 1 };
+    let v = s.doc.view();
+    let r = t.export_csv(&v, sep as u8, bom != 0, &mut file, &mut |d, tot| call_progress(&mut env, &listener, 7, d, tot));
+    match r {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(e) => {
+            throw(&mut env, &e.to_string());
+            1
+        }
+    }
 }

@@ -110,3 +110,23 @@ fn node_offset_round_trip() {
     let doc2 = open(&p);
     assert_eq!(outline::reveal_positions(&doc2.view(), off), pos);
 }
+
+#[test]
+fn archive_is_watched_not_its_copy() {
+    use flate2::{write::GzEncoder, Compression};
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("a.json.gz");
+    let gz = |text: &str| {
+        let mut e = GzEncoder::new(Vec::new(), Compression::default());
+        e.write_all(text.as_bytes()).unwrap();
+        e.finish().unwrap()
+    };
+    std::fs::write(&p, gz("{\"a\":1}")).unwrap();
+    let doc = open(&p);
+    assert_eq!(doc.packed.as_deref(), Some("gzip"));
+    assert_eq!(doc.changed(), Change::Same);
+    let stamp = doc.stamp.clone().unwrap();
+    drop(doc);
+    std::fs::write(&p, gz("{\"a\":2,\"b\":[1,2,3]}")).unwrap();
+    assert_ne!(stamp.check_path(&p), Change::Same);
+}

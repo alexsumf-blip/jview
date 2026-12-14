@@ -200,8 +200,14 @@ pub fn human_size(n: u64) -> String {
 }
 
 /// Полный текст значения для просмотра (объекты — отформатированы),
-/// не больше `max_bytes` (примерно).
+/// не больше `max_bytes` (примерно). Коды `\uXXXX` в объектах раскодируются.
 pub fn value_text(v: &View, n: &Node, max_bytes: usize) -> String {
+    value_text_ex(v, n, max_bytes, true)
+}
+
+/// То же, что [`value_text`]; `decode_unicode` — раскодировать ли `\uXXXX`
+/// в строках внутри объектов и массивов JSON.
+pub fn value_text_ex(v: &View, n: &Node, max_bytes: usize, decode_unicode: bool) -> String {
     match n {
         Node::Group { from, to, .. } => {
             let (last, n) = (to - 1, to - from);
@@ -236,7 +242,7 @@ pub fn value_text(v: &View, n: &Node, max_bytes: usize) -> String {
             ValueKind::Object | ValueKind::Array => {
                 let raw = v.raw(child.value);
                 let mut out = Vec::new();
-                let cut = format::pretty(raw, "  ", max_bytes, &mut out);
+                let cut = format::pretty_ex(raw, "  ", max_bytes, decode_unicode, &mut out);
                 let mut s = String::from_utf8_lossy(&out).into_owned();
                 if cut {
                     let (shown, total) = (human_size(out.len() as u64), human_size(raw.len() as u64));
@@ -400,5 +406,17 @@ mod reveal_tests {
         assert_eq!(node_path(&v, &n), "$.users[4321].name");
         assert_eq!(value_text(&v, &n, 100), "u4321");
         assert_eq!(describe(&v, &n), "строка, 7 Б");
+    }
+
+    #[test]
+    fn value_text_decodes_unicode_option() {
+        let s = r#"{"a":{"k":"\u041f\u0440\u0438\u0432\u0435\u0442"}}"#;
+        let idx = index::build(s.as_bytes(), &mut |_, _| true).unwrap();
+        let v = View { data: s.as_bytes(), idx: &idx };
+        let root = top_level(&v).remove(0);
+        let a = expand(&v, &root).remove(0);
+        assert_eq!(value_text_ex(&v, &a, 1000, true), "{\n  \"k\": \"Привет\"\n}");
+        assert_eq!(value_text_ex(&v, &a, 1000, false), "{\n  \"k\": \"\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442\"\n}");
+        assert_eq!(value_text(&v, &a, 1000), value_text_ex(&v, &a, 1000, true));
     }
 }

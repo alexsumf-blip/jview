@@ -196,7 +196,7 @@ fn broken_file_shows_prefix() {
 fn open_bytes(bytes: &[u8], enc: Option<&str>) -> Document {
     let mut f = tempfile::NamedTempFile::new().unwrap();
     f.write_all(bytes).unwrap();
-    let opts = OpenOptions { encoding: enc.map(|s| s.to_string()), temp_dir: None };
+    let opts = OpenOptions { encoding: enc.map(|s| s.to_string()), temp_dir: None, ..Default::default() };
     Document::open(f.path(), &opts, &mut |_, _, _| true).unwrap()
 }
 
