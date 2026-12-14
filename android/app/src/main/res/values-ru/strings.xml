@@ -125,4 +125,7 @@
     <string name="cannot_bookmark">Закладку можно поставить только на значение в сохранённом файле</string>
     <string name="nothing_back">Назад некуда</string>
     <string name="nothing_forward">Дальше некуда</string>
+    <string name="menu_validate">Проверить по схеме…</string>
+    <string name="validate_running">Проверка по схеме… %1$d%%</string>
+    <string name="validate_other">Другая схема…</string>
 </resources>

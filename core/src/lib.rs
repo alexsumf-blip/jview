@@ -12,10 +12,12 @@ pub mod node;
 pub mod outline;
 pub mod query;
 pub mod search;
+pub mod validate;
 pub mod watch;
 pub mod stats;
 pub mod table;
 pub mod xml;
+pub mod xsd;
 
 use encoding::{DetectSource, Detected, TextEncoding};
 use memmap2::Mmap;

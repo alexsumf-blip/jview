@@ -43,6 +43,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_OPEN = 1
         private const val REQ_DIFF = 7
+        private const val REQ_SCHEMA = 8
         private const val REQ_SAVE = 2
         private const val REQ_CSV = 3
         private const val MAX_HITS = 1_000_000
@@ -294,6 +295,7 @@ class MainActivity : Activity() {
         when (item.itemId) {
             R.id.action_search -> toggleSearchBar()
             R.id.action_diff -> if (S.diffCount > 0) showDiffs() else pickDiffFile()
+            R.id.action_validate -> if (S.problemCount > 0) showProblems() else pickSchema()
             R.id.action_open -> pickFile()
             R.id.action_recent -> showRecentDialog()
             R.id.action_encoding -> chooseEncoding()
@@ -348,6 +350,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SCHEMA && resultCode == RESULT_OK) {
+            data?.data?.let { validateWith(it) }
+            return
+        }
         if (requestCode == REQ_DIFF && resultCode == RESULT_OK) {
             data?.data?.let { compareWith(it) }
             return
@@ -435,6 +441,97 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    // ---------------- проверка по схеме ----------------
+
+    private fun pickSchema() {
+        if (S.handle == 0L) {
+            toast(getString(R.string.diff_open_first))
+            return
+        }
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_SCHEMA)
+        } catch (e: Exception) {
+            toast(getString(R.string.no_file_picker, e.message ?: ""))
+        }
+    }
+
+    private fun validateWith(uri: Uri) {
+        if (S.busy || S.handle == 0L) return
+        val name = displayName(uri)
+        val pfd = try {
+            contentResolver.openFileDescriptor(uri, "r")
+        } catch (e: Exception) {
+            toast(getString(R.string.cannot_open_msg, e.message ?: ""))
+            null
+        } ?: return
+        val h = S.handle
+        S.busy = true
+        status.text = getString(R.string.validate_running, 0)
+        showProgress(0)
+        S.exec.execute {
+            try {
+                val n = Native.validate(h, pfd.detachFd(), Progress { _, d, t ->
+                    val pm = (if (t > 0) minOf(d, t) * 1000 / t else 0).toInt()
+                    ui.post { current?.let { it.showProgress(pm); it.status.text = it.getString(R.string.validate_running, pm / 10) } }
+                    true
+                })
+                ui.post {
+                    S.busy = false
+                    S.problemCount = n
+                    current?.let {
+                        it.hideProgress()
+                        it.status.text = "$name: ${Native.validateSummary(h)}"
+                        if (n == 0) it.toast(Native.validateSummary(h))
+                        else it.showProblems()
+                    }
+                }
+            } catch (e: Throwable) {
+                ui.post {
+                    S.busy = false
+                    current?.let {
+                        it.hideProgress()
+                        it.refreshAll()
+                        AlertDialog.Builder(it).setTitle(R.string.menu_validate)
+                            .setMessage("$name\n\n${e.message ?: e}").setPositiveButton(R.string.ok, null).show()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Список проблем; нажатие — перейти к узлу. */
+    private fun showProblems() {
+        val h = S.handle
+        if (h == 0L || S.problemCount <= 0) return
+        val rows = HashMap<Int, JSONObject>()
+        fun row(i: Int) = rows.getOrPut(i) { JSONObject(Native.problemRow(h, i)) }
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = S.problemCount
+            override fun getItem(position: Int): Any = position
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = (convertView as? TextView) ?: TextView(this@MainActivity).apply {
+                    setPadding(32, 16, 32, 16)
+                    maxLines = 4
+                }
+                val r = row(position)
+                v.text = "${r.optString("path")}\n${r.optString("message")}"
+                return v
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(Native.validateSummary(h))
+            .setAdapter(adapter) { _, i -> reveal(row(i).optLong("offset", -1)) }
+            .setNeutralButton(R.string.validate_other) { _, _ -> pickSchema() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     /** Список отличий; нажатие — перейти к узлу и показать «было / стало». */
@@ -712,6 +809,7 @@ class MainActivity : Activity() {
     private fun closeDocument() {
         cancelSearch()
         S.diffCount = -1
+        S.problemCount = -1
         val old = S.handle
         S.handle = 0
         S.clearTree()

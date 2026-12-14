@@ -24,6 +24,8 @@ struct Session {
     hits: Mutex<Vec<search::Hit>>,
     /// Последнее сравнение: второй документ и отличия.
     diff: Mutex<Option<Arc<(Document, Vec<diff::Diff>, String)>>>,
+    /// Последняя проверка по схеме: проблемы и итог.
+    problems: Mutex<Option<Arc<(Vec<jview_core::validate::Problem>, String)>>>,
     /// Открытая таблица (окно «Таблица»).
     table: Mutex<Option<jview_core::table::Table>>,
 }
@@ -222,7 +224,7 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
     match r {
         Ok(doc) => {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            SESSIONS.lock().unwrap().insert(id, Arc::new(Session { doc, hits: Mutex::new(Vec::new()), table: Mutex::new(None), diff: Mutex::new(None) }));
+            SESSIONS.lock().unwrap().insert(id, Arc::new(Session { doc, hits: Mutex::new(Vec::new()), table: Mutex::new(None), diff: Mutex::new(None), problems: Mutex::new(None) }));
             id
         }
         // в ZIP несколько файлов: особое сообщение, Kotlin покажет выбор
@@ -235,6 +237,60 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
             0
         }
     }
+}
+
+/// Проверить открытый документ по схеме из файла `fd` (отсоединённый дескриптор).
+/// Возвращает число проблем; итог — `validateSummary`, строки — `problemRow`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_validate<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, fd: jint, listener: JObject<'l>) -> jint {
+    use std::io::Read;
+    // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    let Some(s) = session(h) else { return 0 };
+    let mut bytes = Vec::new();
+    if let Err(e) = file.read_to_end(&mut bytes) {
+        throw(&mut env, &e.to_string());
+        return 0;
+    }
+    let schema = match jview_core::validate::Schema::from_bytes(&bytes) {
+        Ok(x) => x,
+        Err(e) => {
+            throw(&mut env, &e);
+            return 0;
+        }
+    };
+    match jview_core::validate::validate(&s.doc.view(), &schema, 100_000, &mut |d, t| call_progress(&mut env, &listener, 7, d, t)) {
+        Ok(rep) => {
+            let n = rep.problems.len() as jint;
+            let summary = jview_core::validate::summary(&rep);
+            *s.problems.lock().unwrap() = Some(Arc::new((rep.problems, summary)));
+            n
+        }
+        Err(_) => {
+            throw(&mut env, "cancelled");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_validateSummary<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong) -> jstring {
+    let t = session(h).and_then(|s| s.problems.lock().unwrap().as_ref().map(|p| p.1.clone())).unwrap_or_default();
+    ret_str(&mut env, &t)
+}
+
+/// {"path":"…","message":"…","offset":123}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_problemRow<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, i: jint) -> jstring {
+    let Some(s) = session(h) else { return ret_str(&mut env, "{}") };
+    let ps = s.problems.lock().unwrap().clone();
+    let Some(p) = ps.as_ref().and_then(|ps| ps.0.get(i.max(0) as usize)) else { return ret_str(&mut env, "{}") };
+    let mut out = String::from("{\"path\":");
+    json_str(&mut out, &p.path);
+    out.push_str(",\"message\":");
+    json_str(&mut out, &p.message);
+    out.push_str(&format!(",\"offset\":{}}}", p.offset));
+    ret_str(&mut env, &out)
 }
 
 /// Сравнить открытый документ с файлом `fd` (отсоединённый дескриптор).

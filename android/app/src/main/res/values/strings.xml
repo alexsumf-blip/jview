@@ -125,4 +125,7 @@
     <string name="cannot_bookmark">Only values of a saved file can be bookmarked</string>
     <string name="nothing_back">Nothing back</string>
     <string name="nothing_forward">Nothing forward</string>
+    <string name="menu_validate">Validate against schema…</string>
+    <string name="validate_running">Validating… %1$d%%</string>
+    <string name="validate_other">Another schema…</string>
 </resources>
