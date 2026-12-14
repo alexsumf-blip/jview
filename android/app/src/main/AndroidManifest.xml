@@ -62,5 +62,12 @@
                 <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
         </activity>
+
+        <!-- «Поделиться» и «Открыть в другой программе»: файлы из кэша JView -->
+        <provider
+            android:name=".ShareProvider"
+            android:authorities="com.jview.app.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

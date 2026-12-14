@@ -125,6 +125,15 @@
     <string name="cannot_bookmark">Only values of a saved file can be bookmarked</string>
     <string name="nothing_back">Nothing back</string>
     <string name="nothing_forward">Nothing forward</string>
+    <string name="menu_share">Share…</string>
+    <string name="share_title">Share</string>
+    <string name="share_file">Whole file</string>
+    <string name="share_node_text">Selected node as text</string>
+    <string name="share_node_file">Selected node as a file</string>
+    <string name="share_open_with">Open in another app</string>
+    <string name="share_preparing">Preparing… %1$d%%</string>
+    <string name="share_failed">Could not share: %1$s</string>
+    <string name="no_app_for_share">No app can take this file</string>
     <string name="menu_validate">Validate against schema…</string>
     <string name="validate_running">Validating… %1$d%%</string>
     <string name="validate_other">Another schema…</string>

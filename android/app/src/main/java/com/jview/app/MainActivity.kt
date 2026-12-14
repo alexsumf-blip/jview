@@ -301,6 +301,7 @@ class MainActivity : Activity() {
             R.id.action_encoding -> chooseEncoding()
             R.id.action_save -> chooseSave(null)
             R.id.action_save_node -> S.selected?.let { chooseSave(it.node) } ?: toast(getString(R.string.select_node_first))
+            R.id.action_share -> chooseShare()
             R.id.action_stats -> showStats()
             R.id.action_bookmark -> toggleBookmark()
             R.id.action_bookmarks -> showBookmarks()
@@ -946,6 +947,131 @@ class MainActivity : Activity() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("JView", text))
         toast(msg)
+    }
+
+    // ---------------- «Поделиться» и «Открыть в другой программе» ----------------
+
+    private fun chooseShare() {
+        if (S.handle == 0L) {
+            toast(getString(R.string.open_first))
+            return
+        }
+        val sel = S.selected
+        val items = mutableListOf(getString(R.string.share_file) to { shareFile(false) })
+        if (sel != null) {
+            items += getString(R.string.share_node_text) to { shareNodeText(sel.node) }
+            items += getString(R.string.share_node_file) to { shareNodeFile(sel.node) }
+        }
+        items += getString(R.string.share_open_with) to { shareFile(true) }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.share_title)
+            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** Адрес открытого файла для другой программы: исходный content:// или файл из кэша через ShareProvider. */
+    private fun sharedFileUri(): Uri? {
+        val u = S.uri ?: return null
+        return when (u.scheme) {
+            "content" -> u
+            "file" -> {
+                val f = java.io.File(u.path ?: return null)
+                if (f.canonicalPath.startsWith(cacheDir.canonicalPath)) ShareProvider.uriFor(this, f, S.name) else null
+            }
+            else -> null
+        }
+    }
+
+    private fun shareFile(view: Boolean) {
+        val uri = sharedFileUri() ?: run {
+            toast(getString(R.string.share_failed, S.name))
+            return
+        }
+        sendUri(uri, ShareProvider.mimeOf(S.name, S.format == "XML"), S.name, view)
+    }
+
+    private fun sendUri(uri: Uri, mime: String, name: String, view: Boolean) {
+        val i = if (view) {
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+        } else {
+            Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, name)
+            }
+        }
+        i.clipData = ClipData.newUri(contentResolver, name, uri)
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startChooser(i)
+    }
+
+    private fun startChooser(i: Intent) {
+        try {
+            startActivity(Intent.createChooser(i, getString(R.string.share_title)))
+        } catch (_: android.content.ActivityNotFoundException) {
+            toast(getString(R.string.no_app_for_share))
+        }
+    }
+
+    private fun shareNodeText(node: LongArray) {
+        val v = Native.copyValue(S.handle, node, COPY_MAX)
+        if (v == null) {
+            // слишком большой для сообщения — отправляем файлом
+            toast(getString(R.string.value_too_big))
+            shareNodeFile(node)
+            return
+        }
+        startChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, v)
+            putExtra(Intent.EXTRA_SUBJECT, Native.path(S.handle, node))
+        })
+    }
+
+    /** Узел с отступами — во временный файл, затем «Поделиться». */
+    private fun shareNodeFile(node: LongArray) {
+        val h = S.handle
+        if (S.saving) {
+            toast(getString(R.string.save_busy))
+            return
+        }
+        val xml = S.format == "XML"
+        val name = Native.key(h, node).ifEmpty { "node" }.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").take(60) + if (xml) ".xml" else ".json"
+        val dir = java.io.File(cacheDir, "share").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() } // прошлые отправки уже прочитаны
+        val f = java.io.File(dir, name)
+        val pfd = try {
+            ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
+        } catch (e: Exception) {
+            toast(getString(R.string.share_failed, e.message ?: ""))
+            return
+        }
+        S.saving = true
+        showProgress(0)
+        status.text = getString(R.string.share_preparing, 0)
+        val fd = pfd.detachFd()
+        S.exec.execute {
+            var err: String? = null
+            try {
+                Native.export(h, node, 0, fd, Progress { _, d, t ->
+                    val pm = if (t > 0) (minOf(d, t) * 1000 / t).toInt() else 0
+                    ui.post { current?.let { a -> a.showProgress(pm); a.status.text = a.getString(R.string.share_preparing, pm / 10) } }
+                    true
+                })
+            } catch (e: Throwable) {
+                err = e.message ?: e.toString()
+            }
+            ui.post {
+                S.saving = false
+                current?.let { a ->
+                    a.hideProgress()
+                    a.updateStatus()
+                    if (err != null) a.toast(a.getString(R.string.share_failed, err))
+                    else a.sendUri(ShareProvider.uriFor(a, f, name), ShareProvider.mimeOf(name, xml), name, false)
+                }
+            }
+        }
     }
 
     // ---------------- сохранение в файл ----------------
