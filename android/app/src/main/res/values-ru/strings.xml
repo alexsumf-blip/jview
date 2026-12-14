@@ -19,6 +19,7 @@
     <string name="menu_goto_error">Перейти к ошибке</string>
     <string name="menu_language">Язык…</string>
     <string name="menu_theme">Тема…</string>
+    <string name="menu_decode_unicode">Раскодировать \\uXXXX в значении</string>
     <string name="menu_about">О программе</string>
     <string name="no_file_passed">Приложение не передало файл</string>
     <string name="nothing_shared">Приложение не передало ни файла, ни текста</string>
@@ -78,4 +79,31 @@
     <string name="scope_query">Запрос JSONPath / XPath</string>
     <string name="hint_jsonpath">$.users[?(@.age &gt; 30)].name</string>
     <string name="hint_xpath">//book[@id=\'5\']/title</string>
+    <string name="menu_save">Сохранить как…</string>
+    <string name="menu_save_node">Сохранить выбранный узел…</string>
+    <string name="save_title">Сохранить файл</string>
+    <string name="save_node_title">Сохранить узел</string>
+    <string name="save_pretty">С отступами</string>
+    <string name="save_min">Сжатый (без пробелов)</string>
+    <string name="save_asis">Как в файле</string>
+    <string name="saving">Сохранение… %1$d%%</string>
+    <string name="saved">Сохранено: %1$s</string>
+    <string name="save_failed">Не удалось сохранить: %1$s</string>
+    <string name="save_busy">Подождите, идёт сохранение</string>
+    <string name="select_node_first">Выберите узел в дереве</string>
+    <string name="save_to_file">Сохранить…</string>
+    <string name="menu_stats">Статистика файла</string>
+    <string name="stats_progress">Статистика… %1$d%%</string>
+    <string name="stats_title">Статистика: %1$s</string>
+    <string name="menu_back">← Назад</string>
+    <string name="menu_forward">Вперёд →</string>
+    <string name="menu_bookmark">Закладка (добавить / убрать)</string>
+    <string name="menu_bookmarks">Закладки…</string>
+    <string name="bookmarks_title">Закладки</string>
+    <string name="bookmark_added">Закладка добавлена</string>
+    <string name="bookmark_removed">Закладка убрана</string>
+    <string name="no_bookmarks">В этом файле нет закладок</string>
+    <string name="cannot_bookmark">Закладку можно поставить только на значение в сохранённом файле</string>
+    <string name="nothing_back">Назад некуда</string>
+    <string name="nothing_forward">Дальше некуда</string>
 </resources>
