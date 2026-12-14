@@ -53,6 +53,8 @@ object Native {
      *  Возвращает число проблем; исключение — ошибка схемы или отмена. */
     @JvmStatic external fun validate(h: Long, fd: Int, listener: Progress?): Int
     @JvmStatic external fun validateSummary(h: Long): String
+    @JvmStatic external fun makeSchema(h: Long, fd: Int, title: String, listener: Progress?)
+    @JvmStatic external fun schemaName(name: String, xml: Boolean): String
     /** {"path","message","offset"} */
     @JvmStatic external fun problemRow(h: Long, i: Int): String
     /** {"sign","path","text","left"} */

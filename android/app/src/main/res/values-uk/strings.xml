@@ -128,4 +128,8 @@
     <string name="menu_validate">Перевірити за схемою…</string>
     <string name="validate_running">Перевірка за схемою… %1$d%%</string>
     <string name="validate_other">Інша схема…</string>
+    <string name="menu_make_schema">Створити схему за файлом…</string>
+    <string name="schema_running">Створення схеми… %1$d%%</string>
+    <string name="schema_saved">Схему збережено: %1$s\n\nЇї побудовано за всіма даними файлу: типи, обов’язкові поля, вкладеність, формати й переліки значень. Перегляньте її та за потреби поправте вручну.\n\nПеревірити файл за нею зараз?</string>
+    <string name="validate_now">Перевірити</string>
 </resources>

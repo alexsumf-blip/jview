@@ -273,6 +273,32 @@ pub extern "system" fn Java_com_jview_app_Native_validate<'l>(mut env: JNIEnv<'l
     }
 }
 
+/// Создать схему по документу (JSON Schema или XSD) и записать её в fd.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_makeSchema<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, fd: jint, title: JString<'l>, listener: JObject<'l>) {
+    use std::io::Write;
+    // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    let Some(s) = session(h) else { return };
+    let title: String = env.get_string(&title).map(|t| t.into()).unwrap_or_default();
+    match jview_core::infer::infer(&s.doc.view(), &title, &mut |d, t| call_progress(&mut env, &listener, 8, d, t)) {
+        Ok(text) => {
+            if let Err(e) = file.write_all(text.as_bytes()).and_then(|_| file.flush()) {
+                throw(&mut env, &e.to_string());
+            }
+        }
+        Err(_) => throw(&mut env, "cancelled"),
+    }
+}
+
+/// Имя файла схемы для документа: data.json -> data.schema.json, cat.xml -> cat.xsd.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_schemaName<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, name: JString<'l>, xml: jboolean) -> jstring {
+    let name: String = env.get_string(&name).map(|t| t.into()).unwrap_or_default();
+    let n = jview_core::infer::suggested_name(&name, xml != 0);
+    ret_str(&mut env, &n)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_jview_app_Native_validateSummary<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong) -> jstring {
     let t = session(h).and_then(|s| s.problems.lock().unwrap().as_ref().map(|p| p.1.clone())).unwrap_or_default();
