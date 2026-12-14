@@ -10,8 +10,8 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 memchr = "2.8.4"
 memmap2 = "0.9.12"
 regex = "1.13.2"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tempfile = "3.27.0"
 
 [dev-dependencies]
 quick-xml = "0.37"
-serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

@@ -134,4 +134,7 @@
     <string name="share_preparing">Preparing… %1$d%%</string>
     <string name="share_failed">Could not share: %1$s</string>
     <string name="no_app_for_share">No app can take this file</string>
+    <string name="menu_validate">Validate against schema…</string>
+    <string name="validate_running">Validating… %1$d%%</string>
+    <string name="validate_other">Another schema…</string>
 </resources>

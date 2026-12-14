@@ -9,6 +9,7 @@ use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
 use jview_core::encoding::COMMON_LABELS;
 use jview_core::diff::{self, Diff, DiffKind, DiffResult};
+use jview_core::validate;
 use jview_core::export::{self, ExportMode};
 use jview_core::nav::{self, Bookmarks, History};
 use jview_core::{search, Document, HitPlace, OpenError, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
@@ -64,6 +65,8 @@ const CMD_WRAP: u16 = 1023;
 const CMD_DECODE_UNICODE: u16 = 1024;
 const CMD_ABOUT: u16 = 1030;
 const CMD_DIFF: u16 = 1031;
+const CMD_VALIDATE: u16 = 1090;
+const CMD_REVALIDATE: u16 = 1091;
 const CMD_WATCH: u16 = 1080;
 const CMD_SAVE_DOC: u16 = 1040;
 const CMD_SAVE_NODE: u16 = 1041;
@@ -90,6 +93,8 @@ const WM_SEARCH_UPDATE: u32 = WM_APP + 3;
 const WM_SEARCH_DONE: u32 = WM_APP + 4;
 const WM_DIFF_PROGRESS: u32 = WM_APP + 11;
 const WM_DIFF_DONE: u32 = WM_APP + 12;
+const WM_VALIDATE_PROGRESS: u32 = WM_APP + 13;
+const WM_VALIDATE_DONE: u32 = WM_APP + 14;
 const TIMER_WATCH: usize = 1;
 const WM_SAVE_PROGRESS: u32 = WM_APP + 5;
 const WM_SAVE_DONE: u32 = WM_APP + 6;
@@ -239,6 +244,10 @@ struct App {
 
     diff: RefCell<Option<DiffView>>,
     diff_job: DiffJob,
+    /// Проверка по схеме: найденные проблемы (показываются в нижнем списке).
+    problems: RefCell<Option<Vec<validate::Problem>>>,
+    validate_job: Arc<Mutex<Option<Result<validate::Report, String>>>>,
+    schema_path: RefCell<Option<PathBuf>>,
     diff_cancel: RefCell<Option<Arc<AtomicBool>>>,
     diff_path: RefCell<PathBuf>,
     /// Идёт сохранение в файл; результат фоновой записи.
@@ -426,6 +435,9 @@ pub fn run() {
             search_end: Arc::new(Mutex::new(None)),
             diff: RefCell::new(None),
             diff_job: Arc::new(Mutex::new(None)),
+            problems: RefCell::new(None),
+            validate_job: Arc::new(Mutex::new(None)),
+            schema_path: RefCell::new(None),
             diff_cancel: RefCell::new(None),
             diff_path: RefCell::new(PathBuf::new()),
             settings: RefCell::new(load_settings()),
@@ -486,6 +498,8 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'O' as u16, cmd: CMD_OPEN },
             ACCEL { fVirt: FVIRTKEY, key: VK_F5, cmd: CMD_REOPEN },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'D' as u16, cmd: CMD_DIFF },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'V' as u16, cmd: CMD_VALIDATE },
+            ACCEL { fVirt: FVIRTKEY, key: VK_F7, cmd: CMD_REVALIDATE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'L' as u16, cmd: CMD_WATCH },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'F' as u16, cmd: CMD_FIND },
             ACCEL { fVirt: FVIRTKEY, key: VK_F3, cmd: CMD_NEXT },
@@ -992,6 +1006,8 @@ unsafe fn build_menu(a: &App) {
         add(file, CMD_OPEN, &tr!("&Відкрити…\tCtrl+O", "&Открыть…\tCtrl+O", "&Open…\tCtrl+O"));
         add(file, CMD_REOPEN, &tr!("Відкрити &знову\tF5", "Открыть &заново\tF5", "&Reopen\tF5"));
         add(file, CMD_DIFF, &tr!("&Порівняти з іншим файлом…\tCtrl+Shift+D", "&Сравнить с другим файлом…\tCtrl+Shift+D", "&Compare with another file…\tCtrl+Shift+D"));
+        add(file, CMD_VALIDATE, &tr!("Перевірити за с&хемою…\tCtrl+Shift+V", "Проверить по с&хеме…\tCtrl+Shift+V", "&Validate against schema…\tCtrl+Shift+V"));
+        add(file, CMD_REVALIDATE, &tr!("Перевірити ще раз за тією ж схемою\tF7", "Проверить ещё раз по той же схеме\tF7", "Validate again with the same schema\tF7"));
         let recent = CreatePopupMenu();
         popup(file, recent, &tr!("&Нещодавні файли", "&Недавние файлы", "Recent &files"));
         a.menu_recent.set(recent);
@@ -1284,6 +1300,7 @@ fn clear_document(a: &App) {
     }
     a.nodes.borrow_mut().clear();
     *a.diff.borrow_mut() = None;
+    *a.problems.borrow_mut() = None;
     a.hits.lock().unwrap().clear();
     a.hit_cache.borrow_mut().clear();
     unsafe { send(a.results.get(), LVM_SETITEMCOUNT, 0, 0) };
@@ -1324,7 +1341,7 @@ fn refresh_status(a: &App) {
         Some(doc) => {
             file_status(a, &doc);
             unsafe { on_selchanged(a) };
-            if a.show_results.get() && a.search_cancel.borrow().is_none() && a.diff.borrow().is_none() {
+            if a.show_results.get() && a.search_cancel.borrow().is_none() && a.diff.borrow().is_none() && a.problems.borrow().is_none() {
                 on_search_update(a, true);
             }
         }
@@ -2176,6 +2193,7 @@ fn start_search(a: &Rc<App>) {
     }
     stop_search(a);
     *a.diff.borrow_mut() = None;
+    *a.problems.borrow_mut() = None;
     a.hits.lock().unwrap().clear();
     a.hit_cache.borrow_mut().clear();
     *a.search_end.lock().unwrap() = None;
@@ -2246,6 +2264,12 @@ fn hit_texts(a: &App, i: usize) -> Option<(*mut u16, *mut u16)> {
     let doc = a.doc()?;
     let mut cache = a.hit_cache.borrow_mut();
     if !cache.contains_key(&i) {
+        if let Some(ps) = a.problems.borrow().as_ref() {
+            let p = ps.get(i)?;
+            cache.insert(i, (wide(&p.path), wide(&p.message.replace(['\r', '\n'], " "))));
+            let e = cache.get_mut(&i)?;
+            return Some((e.0.as_mut_ptr(), e.1.as_mut_ptr()));
+        }
         if let Some(dv) = a.diff.borrow().as_ref() {
             let d = dv.diffs.get(i)?;
             let what = match d.kind {
@@ -2287,9 +2311,12 @@ fn select_result(a: &App, i: usize) {
 }
 
 fn step_result(a: &App, delta: isize) {
-    let n = match a.diff.borrow().as_ref() {
-        Some(dv) => dv.diffs.len() as isize,
-        None => a.hits.lock().unwrap().len() as isize,
+    let n = match a.problems.borrow().as_ref() {
+        Some(ps) => ps.len() as isize,
+        None => match a.diff.borrow().as_ref() {
+            Some(dv) => dv.diffs.len() as isize,
+            None => a.hits.lock().unwrap().len() as isize,
+        },
     };
     if n == 0 {
         return;
@@ -2297,6 +2324,94 @@ fn step_result(a: &App, delta: isize) {
     let cur = unsafe { send(a.results.get(), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) };
     let next = if cur < 0 { 0 } else { (cur + delta).rem_euclid(n) };
     select_result(a, next as usize);
+}
+
+// ---------- проверка по схеме ----------
+
+fn choose_schema(a: &App) -> Option<PathBuf> {
+    unsafe {
+        let mut buf = vec![0u16; 32768];
+        let filter: Vec<u16> = tr!(
+            "Схеми (JSON Schema, XSD)\0*.json;*.schema.json;*.xsd\0JSON Schema\0*.json\0XSD\0*.xsd\0Усі файли (*.*)\0*.*\0\0",
+            "Схемы (JSON Schema, XSD)\0*.json;*.schema.json;*.xsd\0JSON Schema\0*.json\0XSD\0*.xsd\0Все файлы (*.*)\0*.*\0\0",
+            "Schemas (JSON Schema, XSD)\0*.json;*.schema.json;*.xsd\0JSON Schema\0*.json\0XSD\0*.xsd\0All files (*.*)\0*.*\0\0"
+        )
+        .encode_utf16()
+        .collect();
+        let title = wide(&tr!("Схема для перевірки", "Схема для проверки", "Schema to validate against"));
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = a.hwnd.get();
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = if a.doc().is_some_and(|d| d.index.xml) { 3 } else { 2 };
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
+        if GetOpenFileNameW(&mut ofn) != 0 { Some(PathBuf::from(from_wide(&buf))) } else { None }
+    }
+}
+
+fn start_validate(a: &Rc<App>, schema_path: PathBuf) {
+    let Some(doc) = a.doc() else { return };
+    stop_search(a);
+    *a.schema_path.borrow_mut() = Some(schema_path.clone());
+    let cancel = Arc::new(AtomicBool::new(false));
+    *a.diff_cancel.borrow_mut() = Some(cancel.clone());
+    unsafe { EnableWindow(a.btn_stop.get(), 1) };
+    let job = a.validate_job.clone();
+    let hwnd = a.hwnd.get() as isize;
+    a.set_status(2, &tr!("Перевірка за схемою…", "Проверка по схеме…", "Validating…"));
+    std::thread::spawn(move || {
+        let r = (|| {
+            let schema = validate::Schema::load(&schema_path)?;
+            let mut last = u64::MAX;
+            validate::validate(&doc.view(), &schema, MAX_HITS, &mut |d, t| {
+                let pm = if t > 0 { d.min(t) * 1000 / t } else { 0 };
+                if pm / 10 != last / 10 {
+                    last = pm;
+                    unsafe { PostMessageW(hwnd as HWND, WM_VALIDATE_PROGRESS, pm as usize, 0) };
+                }
+                !cancel.load(Ordering::Relaxed)
+            })
+            .map_err(|_| tr!("зупинено", "остановлено", "stopped"))
+        })();
+        *job.lock().unwrap() = Some(r);
+        unsafe { PostMessageW(hwnd as HWND, WM_VALIDATE_DONE, 0, 0) };
+    });
+}
+
+fn on_validate_done(a: &App) {
+    let Some(r) = a.validate_job.lock().unwrap().take() else { return };
+    *a.diff_cancel.borrow_mut() = None;
+    unsafe { EnableWindow(a.btn_stop.get(), 0) };
+    let schema = a.schema_path.borrow().clone().unwrap_or_default();
+    let sname = schema.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    match r {
+        Err(e) => {
+            a.set_status(2, &tr!("Схема: {e}", "Схема: {e}", "Schema: {e}"));
+            message(a, &tr!("Не вдалося перевірити за схемою\n{sname}\n\n{e}", "Не удалось проверить по схеме\n{sname}\n\n{e}", "Could not validate against\n{sname}\n\n{e}"), MB_ICONERROR);
+        }
+        Ok(rep) => {
+            let summary = validate::summary(&rep);
+            a.set_status(2, &format!("{sname}: {summary}"));
+            let n = rep.problems.len();
+            a.hits.lock().unwrap().clear();
+            a.hit_cache.borrow_mut().clear();
+            *a.diff.borrow_mut() = None;
+            *a.problems.borrow_mut() = Some(rep.problems);
+            a.show_results.set(n > 0);
+            unsafe {
+                send(a.results.get(), LVM_SETITEMCOUNT, n, 0);
+                layout(a);
+            }
+            if n > 0 {
+                select_result(a, 0);
+            } else {
+                message(a, &tr!("Документ відповідає схемі\n{sname}", "Документ соответствует схеме\n{sname}", "The document matches the schema\n{sname}"), MB_ICONINFORMATION);
+            }
+        }
+    }
 }
 
 // ---------- сравнение двух файлов ----------
@@ -2358,6 +2473,7 @@ fn on_diff_done(a: &App) {
             let n = res.diffs.len();
             a.hits.lock().unwrap().clear();
             a.hit_cache.borrow_mut().clear();
+            *a.problems.borrow_mut() = None;
             *a.diff.borrow_mut() = Some(DiffView { right: Arc::new(right), right_name: name.clone(), diffs: res.diffs });
             a.show_results.set(n > 0);
             unsafe {
@@ -2579,6 +2695,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         send(a.search.get(), EM_SETSEL, 0, -1);
                     }
                     CMD_DIFF => start_diff(&a),
+                    CMD_VALIDATE => {
+                        if a.doc().is_none() {
+                            message(&a, &tr!("Спочатку відкрийте файл", "Сначала откройте файл", "Open a file first"), MB_ICONINFORMATION);
+                        } else if let Some(p) = choose_schema(&a) {
+                            start_validate(&a, p);
+                        }
+                    }
+                    CMD_REVALIDATE => {
+                        let p = a.schema_path.borrow().clone();
+                        match p {
+                            Some(p) if a.doc().is_some() => start_validate(&a, p),
+                            _ => {
+                                if a.doc().is_some() {
+                                    if let Some(p) = choose_schema(&a) {
+                                        start_validate(&a, p);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     CMD_STATS => start_stats(&a),
                     CMD_BM_TOGGLE => toggle_bookmark(&a),
                     CMD_BACK => go_history(&a, false),
@@ -2696,7 +2832,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         LVN_ITEMCHANGED => {
                             let nm = &*(lp as *const NMLISTVIEW);
                             if nm.iItem >= 0 && nm.uChanged & LVIF_STATE != 0 && nm.uNewState & LVIS_SELECTED != 0 && nm.uOldState & LVIS_SELECTED == 0 {
-                                if a.diff.borrow().is_some() {
+                                let prob = a.problems.borrow().as_ref().and_then(|ps| ps.get(nm.iItem as usize).map(|p| p.offset));
+                                if let Some(off) = prob {
+                                    reveal(&a, off);
+                                } else if a.diff.borrow().is_some() {
                                     show_diff(&a, nm.iItem as usize);
                                 } else {
                                     let off = a.hits.lock().unwrap().get(nm.iItem as usize).map(|h| h.offset);
@@ -2731,6 +2870,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_DIFF_PROGRESS => {
                 let pct = wp / 10;
                 a.set_status(2, &tr!("Порівняння… {pct}%", "Сравнение… {pct}%", "Comparing… {pct}%"));
+                0
+            }
+            WM_VALIDATE_PROGRESS => {
+                let pct = wp / 10;
+                a.set_status(2, &tr!("Перевірка за схемою… {pct}%", "Проверка по схеме… {pct}%", "Validating… {pct}%"));
+                0
+            }
+            WM_VALIDATE_DONE => {
+                on_validate_done(&a);
                 0
             }
             WM_DIFF_DONE => {

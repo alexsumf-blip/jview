@@ -40,6 +40,8 @@ object AppState {
     var reloadAfter = 0L
     /** Число отличий последнего сравнения (-1 — сравнения не было). */
     var diffCount = -1
+    /** Число проблем последней проверки по схеме (-1 — проверки не было). */
+    var problemCount = -1
     /** Диагностика последнего открытия (видна в «О программе»). */
     val diag = StringBuilder()
     fun diag(line: String) {
