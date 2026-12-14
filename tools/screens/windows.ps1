@@ -2,6 +2,7 @@
 #   powershell -File tools/screens/windows.ps1 -Exe target/release/JView.exe -Json sample.json -Out shots
 param([string]$Exe, [string]$Json, [string]$Out, [string]$Lang = "ru", [string]$Theme = "light", [string]$Prefix = "windows")
 $ErrorActionPreference = "Stop"
+$env:JVIEW_NO_CRASH_DIALOG = "1"
 
 # настройки JView: язык и тема
 $cfg = Join-Path $env:APPDATA "JView"
@@ -23,7 +24,13 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $p = Start-Process -FilePath $Exe -ArgumentList "`"$((Resolve-Path $Json).Path)`"" -PassThru
 $h = [IntPtr]::Zero
 for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500; $p.Refresh(); $h = $p.MainWindowHandle }
-if ($h -eq [IntPtr]::Zero) { throw "окно JView не появилось" }
+function Report-Crash {
+    $p.Refresh()
+    if ($p.HasExited) { Write-Host ("JView завершился, код 0x{0:X8}" -f $p.ExitCode) }
+    $crash = Join-Path $cfg "crash.txt"
+    if (Test-Path $crash) { Write-Host "---- crash.txt ----"; Get-Content $crash | Write-Host }
+}
+if ($h -eq [IntPtr]::Zero) { Report-Crash; throw "окно JView не появилось" }
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $w = [Math]::Min(1100, $screen.Width); $hh = [Math]::Min(700, $screen.Height - 40)
 [W]::MoveWindow($h, 0, 0, $w, $hh, $true) | Out-Null
@@ -35,6 +42,7 @@ function Shot([string]$name) {
     Start-Sleep -Milliseconds 700
     $r = New-Object W+RECT
     if ([W]::DwmGetWindowAttribute($h, 9, [ref]$r, 16) -ne 0) { [W]::GetWindowRect($h, [ref]$r) | Out-Null }
+    if (($r.R - $r.L) -le 0 -or ($r.B - $r.T) -le 0) { Report-Crash; throw "окно JView пропало перед снимком $name" }
     $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)

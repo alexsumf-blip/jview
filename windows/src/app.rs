@@ -206,7 +206,25 @@ impl App {
 }
 
 // ---------- запуск ----------
+/// При аварии: причина — в %APPDATA%\JView\crash.txt и в окне сообщения.
+fn install_crash_report() {
+    std::panic::set_hook(Box::new(|info| {
+        let text = format!("JView {}\n{info}\n\n{}", jview_core::version(), std::backtrace::Backtrace::force_capture());
+        if let Some(d) = std::env::var_os("APPDATA") {
+            let dir = PathBuf::from(d).join("JView");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("crash.txt"), &text);
+        }
+        if std::env::var_os("JVIEW_NO_CRASH_DIALOG").is_none() {
+            let t = wide(&format!("{info}\n\n%APPDATA%\\JView\\crash.txt"));
+            let c = wide("JView");
+            unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONERROR) };
+        }
+    }));
+}
+
 pub fn run() {
+    install_crash_report();
     unsafe {
         let icc = INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
