@@ -76,6 +76,8 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="menu_watch">Следить за файлом (tail -f)</string>
+    <string name="watch_unavailable">Файл получен как копия, следить за изменениями нельзя</string>
     <string name="phase_unpack">Распаковка</string>
     <string name="choose_in_archive">Какой файл открыть из архива?</string>
     <string name="menu_table">Таблица и CSV…</string>

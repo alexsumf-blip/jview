@@ -76,6 +76,8 @@
     <string name="size_mb">%1$.1f MB</string>
     <string name="size_kb">%1$.1f KB</string>
     <string name="size_b">%1$d B</string>
+    <string name="menu_watch">Follow file (tail -f)</string>
+    <string name="watch_unavailable">This file was received as a copy, so changes can\'t be followed</string>
     <string name="phase_unpack">Unpacking</string>
     <string name="choose_in_archive">Which file to open from the archive?</string>
     <string name="menu_table">Table and CSV…</string>

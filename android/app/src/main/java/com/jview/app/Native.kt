@@ -39,6 +39,12 @@ object Native {
     @JvmStatic external fun describe(h: Long, node: LongArray): String
     @JvmStatic external fun key(h: Long, node: LongArray): String
     @JvmStatic external fun positions(h: Long, offset: Long): LongArray
+    /** Позиции до последнего элемента (последняя строка NDJSON и т.п.). */
+    @JvmStatic external fun endPositions(h: Long): LongArray
+    /** Смещение узла, по нему узел находится снова после повторного открытия; -1 — нет. */
+    @JvmStatic external fun nodeOffset(h: Long, node: LongArray): Long
+    /** Изменился ли файл (fd — свежий дескриптор, не закрывается): 0 нет, 1 дописан, 2 перезаписан, 3 недоступен. */
+    @JvmStatic external fun changed(h: Long, fd: Int): Int
 
     /** flags: 1 — regex, 2 — регистр, 4 — слово. scope: 0 — везде, 1 — ключи, 2 — значения, 3 — запрос JSONPath (JSON) / XPath (XML).
      *  Результат: 0 — готово, 1 — лимит, 2 — отменено. Ошибка запроса — RuntimeException. */

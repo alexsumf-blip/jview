@@ -160,6 +160,59 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    // ---------------- слежение за файлом ----------------
+
+    private val watchTick = object : Runnable {
+        override fun run() {
+            checkWatch()
+            ui.postDelayed(this, 2000)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ui.postDelayed(watchTick, 2000)
+    }
+
+    override fun onPause() {
+        ui.removeCallbacks(watchTick)
+        super.onPause()
+    }
+
+    /** Раз в 2 с при включённом слежении: если файл изменился, открыть заново. */
+    private fun checkWatch() {
+        if (!S.watch || S.busy || S.searchRunning || S.handle == 0L || !S.watchable) return
+        if (System.currentTimeMillis() < S.reloadAfter) return
+        val uri = S.uri ?: return
+        val ch = try {
+            contentResolver.openFileDescriptor(uri, "r")?.use { Native.changed(S.handle, it.fd) } ?: 3
+        } catch (_: Exception) {
+            3
+        }
+        when (ch) {
+            1 -> reload(true)
+            2 -> reload(false)
+        }
+    }
+
+    /** Открыть файл заново: выделить тот же узел или (toEnd) последний элемент. */
+    private fun reload(toEnd: Boolean) {
+        val uri = S.uri ?: return
+        if (S.busy) return
+        S.afterOpen = when {
+            toEnd -> -2L
+            // -3: тихое обновление без восстановления выделения
+            else -> S.selected?.let { Native.nodeOffset(S.handle, it.node) }?.takeIf { it >= 0 } ?: -3L
+        }
+        openUri(uri)
+        if (!S.busy) S.afterOpen = -1L // открыть не удалось сразу (файл исчез)
+    }
+
+    private fun revealEnd() {
+        if (S.handle == 0L) return
+        revealPositions(Native.endPositions(S.handle))
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -231,6 +284,7 @@ class MainActivity : Activity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.main, menu)
+        menu.findItem(R.id.action_watch)?.isChecked = S.watch
         menu.findItem(R.id.action_decode_unicode)?.isChecked = Settings.decodeUnicode(this)
         return true
     }
@@ -251,6 +305,14 @@ class MainActivity : Activity() {
             R.id.action_table -> showTable()
             R.id.action_copy_path -> S.selected?.let { copy(Native.path(S.handle, it.node), getString(R.string.path_copied)) }
             R.id.action_collapse -> collapseAll()
+            R.id.action_watch -> {
+                S.watch = !S.watch
+                item.isChecked = S.watch
+                if (S.watch) {
+                    if (!S.watchable && S.handle != 0L) toast(getString(R.string.watch_unavailable))
+                    else revealEnd()
+                }
+            }
             R.id.action_goto_error -> gotoError()
             R.id.action_language -> chooseLanguage()
             R.id.action_theme -> chooseTheme()
@@ -338,6 +400,8 @@ class MainActivity : Activity() {
 
         closeDocument()
         S.busy = true
+        S.watchable = remember
+        S.openStarted = System.currentTimeMillis()
         if (S.uri != uri) S.zipEntry = null
         S.uri = uri
         S.name = name
@@ -453,6 +517,14 @@ class MainActivity : Activity() {
 
     private fun onOpenFailed(name: String, msg: String) {
         hideProgress()
+        S.reloadAfter = System.currentTimeMillis() + 2000
+        if (S.afterOpen != -1L) {
+            // автообновление не удалось (файл как раз перезаписывают): без окна, просто строка состояния
+            S.afterOpen = -1L
+            status.text = getString(R.string.cannot_open_status, name)
+            refreshAll()
+            return
+        }
         if (msg.startsWith("\u0001ZIP\n")) {
             // в архиве несколько файлов — выбрать один и открыть снова
             val names = msg.substringAfter('\n').split('\n').filter { it.isNotEmpty() }
@@ -502,12 +574,20 @@ class MainActivity : Activity() {
             a.select(maxOf(main, 0))
             S.visible.getOrNull(maxOf(main, 0))?.let { S.visit(it.offset) }
         }
-        if (S.roots.isEmpty()) {
+        val after = S.afterOpen
+        S.afterOpen = -1L
+        val took = System.currentTimeMillis() - S.openStarted
+        S.reloadAfter = System.currentTimeMillis() + maxOf(2 * took, 1000L)
+        when {
+            after == -2L -> a.revealEnd()
+            after >= 0 -> a.reveal(after)
+        }
+        if (S.roots.isEmpty() && after == -1L) {
             AlertDialog.Builder(a).setTitle(name)
                 .setMessage(if (S.size == 0L) R.string.file_empty else R.string.no_values)
                 .setPositiveButton(R.string.ok, null).show()
         }
-        S.error?.let { a.toast(a.getString(R.string.file_damaged, it)) }
+        if (after == -1L) S.error?.let { a.toast(a.getString(R.string.file_damaged, it)) }
         a.refreshAll()
         a.runPendingScenario()
     }
@@ -576,7 +656,11 @@ class MainActivity : Activity() {
     /** Раскрыть дерево до смещения и выделить узел. */
     private fun reveal(offset: Long) {
         if (S.handle == 0L || offset < 0) return
-        val pos = Native.positions(S.handle, offset)
+        revealPositions(Native.positions(S.handle, offset))
+    }
+
+    private fun revealPositions(pos: LongArray) {
+        if (pos.isEmpty()) return
         var list: List<Item> = S.roots
         var target: Item? = null
         for ((k, p) in pos.withIndex()) {

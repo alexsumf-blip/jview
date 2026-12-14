@@ -11,6 +11,7 @@ pub mod node;
 pub mod outline;
 pub mod query;
 pub mod search;
+pub mod watch;
 pub mod stats;
 pub mod table;
 pub mod xml;
@@ -141,6 +142,8 @@ pub struct Document {
     pub encoding: Detected,
     pub format: Format,
     pub index: Index,
+    /// Состояние исходного файла при открытии (для слежения за изменениями).
+    pub stamp: Option<watch::Stamp>,
     /// Откуда распакован: "gzip" или "zip: имя/в/архиве".
     pub packed: Option<String>,
 }
@@ -171,6 +174,8 @@ impl Document {
         let src = Storage::map(&file)?;
         // .gz / .zip: распаковать во временный файл и открыть его
         if let Some(kind) = archive::detect(&src.bytes()[..src.bytes().len().min(4)]) {
+            // слежение — за самим архивом, а не за распакованной копией
+            let orig_stamp = watch::Stamp::of(&file).ok();
             let tmp = match &opts.temp_dir {
                 Some(d) => tempfile::tempfile_in(d)?,
                 None => tempfile::tempfile()?,
@@ -199,6 +204,7 @@ impl Document {
             drop(src);
             let mut doc = Self::open_plain(tmp, path, opts, progress)?;
             doc.packed = Some(packed);
+            doc.stamp = orig_stamp;
             return Ok(doc);
         }
         drop(src);
@@ -208,6 +214,7 @@ impl Document {
     /// Открыть несжатый файл.
     fn open_plain(file: File, path: &Path, opts: &OpenOptions, progress: &mut dyn FnMut(Phase, u64, u64) -> bool) -> Result<Document, OpenError> {
         let file_size = file.metadata()?.len();
+        let stamp = watch::Stamp::of(&file).ok();
         let src = Storage::map(&file)?;
         let bytes = src.bytes();
 
@@ -245,7 +252,7 @@ impl Document {
                     (None, Some(Ok(index))) => {
                         let encoding = Detected { encoding: TextEncoding::Utf8, bom_len: 0, source: DetectSource::ValidUtf8 };
                         let format = if index.xml { Format::Xml } else { Format::Json };
-                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index, packed: None });
+                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index, packed: None, stamp });
                     }
                     (None, None) => unreachable!(),
                     (Some(b), _) => encoding::guess_legacy(bytes, b),
@@ -277,7 +284,7 @@ impl Document {
         let data = &storage.bytes()[base..];
         let index = build_index(data, &mut |d, t| progress(Phase::Indexing, d, t)).map_err(|_| OpenError::Cancelled)?;
         let format = if index.xml { Format::Xml } else { Format::Json };
-        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index, packed: None })
+        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index, packed: None, stamp })
     }
 
     /// Текст документа в UTF-8 (без BOM).
@@ -287,6 +294,14 @@ impl Document {
 
     pub fn view(&self) -> View<'_> {
         View { data: self.data(), idx: &self.index }
+    }
+
+    /// Изменился ли файл на диске с момента открытия.
+    pub fn changed(&self) -> watch::Change {
+        match &self.stamp {
+            Some(s) => s.check_path(&self.path),
+            None => watch::Change::Same,
+        }
     }
 
     /// true, если в файле несколько значений верхнего уровня (NDJSON / JSON Lines).

@@ -353,6 +353,46 @@ pub extern "system" fn Java_com_jview_app_Native_key<'l>(mut env: JNIEnv<'l>, _c
     ret_str(&mut env, &t)
 }
 
+fn ret_positions(env: &mut JNIEnv, pos: Vec<usize>) -> jlongArray {
+    let pos: Vec<i64> = pos.into_iter().map(|p| p as i64).collect();
+    match env.new_long_array(pos.len() as i32) {
+        Ok(arr) => {
+            let _ = env.set_long_array_region(&arr, 0, &pos);
+            arr.into_raw()
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// Позиции в дереве до последнего элемента (последняя строка NDJSON и т.п.).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_endPositions<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong) -> jlongArray {
+    let pos = session(h).map(|s| outline::end_positions(&s.doc.view())).unwrap_or_default();
+    ret_positions(&mut env, pos)
+}
+
+/// Смещение узла (чтобы найти его снова после повторного открытия), -1 — нет.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_nodeOffset<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, node: JLongArray<'l>) -> jlong {
+    with_node(&mut env, h, &node, outline::node_offset).flatten().map_or(-1, |o| o as jlong)
+}
+
+/// Изменился ли файл с момента открытия. `fd` — свежий дескриптор того же файла,
+/// он остаётся открытым. 0 — нет, 1 — дописан в конец, 2 — перезаписан, 3 — недоступен.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_changed<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, fd: jint) -> jint {
+    use jview_core::watch::Change;
+    let Some(s) = session(h) else { return 0 };
+    let Some(stamp) = &s.doc.stamp else { return 0 };
+    let f = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+    match stamp.check(&f) {
+        Change::Same => 0,
+        Change::Appended => 1,
+        Change::Rewritten => 2,
+        Change::Gone => 3,
+    }
+}
+
 /// Позиции в дереве (от верхнего уровня) до узла со смещением `offset`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_jview_app_Native_positions<'l>(env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, offset: jlong) -> jlongArray {
