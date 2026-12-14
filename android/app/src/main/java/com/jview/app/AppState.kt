@@ -9,6 +9,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 class Item(val node: LongArray, val label: String, val hasKids: Boolean, val depth: Int) {
     var expanded = false
     var children: List<Item>? = null
+
+    /** Смещение начала значения (для истории и закладок); -1 — диапазон. */
+    val offset: Long get() = if (node.isNotEmpty() && node[0] == 0L && node.size >= 8) node[4] else -1L
 }
 
 /**
@@ -48,6 +51,33 @@ object AppState {
     val roots = ArrayList<Item>()
     val visible = ArrayList<Item>()
     var selected: Item? = null
+
+    /** Идёт сохранение в файл; что и как сохранять (выбрано до системного диалога). */
+    var saving = false
+    var saveNode: LongArray? = null
+    var saveMode = 0
+
+    var statsRunning = false
+
+    /** История переходов (смещения узлов), как в браузере. */
+    val history = ArrayList<Long>()
+    var historyPos = -1
+
+    fun visit(off: Long) {
+        if (off < 0 || history.getOrNull(historyPos) == off) return
+        while (history.size > historyPos + 1) history.removeAt(history.size - 1)
+        history.add(off)
+        if (history.size > 200) history.removeAt(0)
+        historyPos = history.size - 1
+    }
+
+    fun clearHistory() {
+        history.clear()
+        historyPos = -1
+    }
+
+    /** Смещения узлов с закладками в открытом файле. */
+    val marks = HashSet<Long>()
 
     var searchGen = 0
     var searchCancel: AtomicBoolean? = null

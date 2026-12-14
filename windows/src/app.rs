@@ -2,11 +2,15 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::theme::{self, dark};
+
+mod tablewin;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
 use jview_core::encoding::COMMON_LABELS;
-use jview_core::{search, Document, OpenError, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
+use jview_core::export::{self, ExportMode};
+use jview_core::nav::{self, Bookmarks, History};
+use jview_core::{search, Document, HitPlace, OpenError, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -53,7 +57,17 @@ const CMD_FIND: u16 = 1020;
 const CMD_NEXT: u16 = 1021;
 const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
+const CMD_DECODE_UNICODE: u16 = 1024;
 const CMD_ABOUT: u16 = 1030;
+const CMD_SAVE_DOC: u16 = 1040;
+const CMD_SAVE_NODE: u16 = 1041;
+const CMD_STATS: u16 = 1050;
+const CMD_BM_TOGGLE: u16 = 1060;
+const CMD_BACK: u16 = 1061;
+const CMD_FORWARD: u16 = 1062;
+const CMD_BM_CLEAR: u16 = 1063;
+const CMD_BM_BASE: u16 = 1500;
+const CMD_TABLE: u16 = 1070;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -68,6 +82,10 @@ const WM_OPEN_PROGRESS: u32 = WM_APP + 1;
 const WM_OPEN_DONE: u32 = WM_APP + 2;
 const WM_SEARCH_UPDATE: u32 = WM_APP + 3;
 const WM_SEARCH_DONE: u32 = WM_APP + 4;
+const WM_SAVE_PROGRESS: u32 = WM_APP + 5;
+const WM_SAVE_DONE: u32 = WM_APP + 6;
+const WM_STATS_PROGRESS: u32 = WM_APP + 7;
+const WM_STATS_DONE: u32 = WM_APP + 8;
 
 const SPLITTER: i32 = 5;
 const VALUE_MAX_BYTES: usize = 2 << 20;
@@ -183,6 +201,16 @@ struct App {
     br_panel: Cell<HBRUSH>,
     br_hot: Cell<HBRUSH>,
     status_texts: RefCell<Vec<String>>,
+    /// Идёт сохранение в файл; результат фоновой записи.
+    saving: Cell<bool>,
+    save_result: Arc<Mutex<Option<(PathBuf, Result<bool, String>)>>>,
+    /// Статистика: идёт подсчёт; результат (для какого документа, текст отчёта).
+    stats_running: Cell<bool>,
+    stats_result: Arc<Mutex<Option<(usize, Option<String>)>>>,
+    /// История переходов по узлам и закладки (все файлы).
+    history: RefCell<History>,
+    bookmarks: RefCell<Bookmarks>,
+    menu_marks: Cell<HMENU>,
 }
 
 thread_local! {
@@ -345,6 +373,13 @@ pub fn run() {
             br_panel: Cell::new(std::ptr::null_mut()),
             br_hot: Cell::new(std::ptr::null_mut()),
             status_texts: RefCell::new(vec![String::new(); 5]),
+            saving: Cell::new(false),
+            save_result: Arc::new(Mutex::new(None)),
+            stats_running: Cell::new(false),
+            stats_result: Arc::new(Mutex::new(None)),
+            history: RefCell::new(History::new()),
+            bookmarks: RefCell::new(load_bookmarks()),
+            menu_marks: Cell::new(std::ptr::null_mut()),
         });
         i18n::set_lang(effective_lang(&a.settings.borrow()));
         a.split_x.set(a.s(420));
@@ -388,6 +423,13 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F3, cmd: CMD_PREV },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'C' as u16, cmd: CMD_COPY_VALUE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'C' as u16, cmd: CMD_COPY_PATH },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'S' as u16, cmd: CMD_SAVE_DOC },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'S' as u16, cmd: CMD_SAVE_NODE },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'I' as u16, cmd: CMD_STATS },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'D' as u16, cmd: CMD_BM_TOGGLE },
+            ACCEL { fVirt: FVIRTKEY | FALT, key: VK_LEFT, cmd: CMD_BACK },
+            ACCEL { fVirt: FVIRTKEY | FALT, key: VK_RIGHT, cmd: CMD_FORWARD },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'T' as u16, cmd: CMD_TABLE },
         ];
         let haccel = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
@@ -571,11 +613,18 @@ unsafe fn relabel(a: &App) {
         let scope = a.scope.get();
         let sel = send(scope, CB_GETCURSEL, 0, 0).max(0);
         send(scope, CB_RESETCONTENT, 0, 0);
-        for s in [tr!("Скрізь", "Везде", "Everywhere"), tr!("Ключі", "Ключи", "Keys"), tr!("Значення", "Значения", "Values")] {
+        for s in [
+            tr!("Скрізь", "Везде", "Everywhere"),
+            tr!("Ключі", "Ключи", "Keys"),
+            tr!("Значення", "Значения", "Values"),
+            tr!("Запит JSONPath / XPath", "Запрос JSONPath / XPath", "JSONPath / XPath query"),
+        ] {
             let w = wide(&s);
             send(scope, CB_ADDSTRING, 0, w.as_ptr() as isize);
         }
         send(scope, CB_SETCURSEL, sel as usize, 0);
+        send(scope, CB_SETDROPPEDWIDTH, a.s(230) as usize, 0);
+        update_search_cue(a);
         for (i, name) in [tr!("Шлях", "Путь", "Path"), tr!("Значення", "Значение", "Value")].iter().enumerate() {
             let mut t = wide(name);
             let mut col: LVCOLUMNW = std::mem::zeroed();
@@ -640,6 +689,8 @@ struct Settings {
     /// None — как в системе.
     lang: Option<Lang>,
     theme: ThemeChoice,
+    /// Раскодировать \uXXXX в просмотре объектов и массивов.
+    decode_unicode: bool,
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -647,13 +698,14 @@ fn settings_file() -> Option<PathBuf> {
 }
 
 fn load_settings() -> Settings {
-    let mut st = Settings { lang: None, theme: ThemeChoice::Auto };
+    let mut st = Settings { lang: None, theme: ThemeChoice::Auto, decode_unicode: true };
     if let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) {
         for line in text.lines() {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
                 Some(("lang", v)) => st.lang = Lang::from_code(v),
                 Some(("theme", "light")) => st.theme = ThemeChoice::Light,
                 Some(("theme", "dark")) => st.theme = ThemeChoice::Dark,
+                Some(("decode_unicode", v)) => st.decode_unicode = v != "0",
                 _ => {}
             }
         }
@@ -670,7 +722,8 @@ fn save_settings(st: &Settings) {
             ThemeChoice::Dark => "dark",
         };
         let lang = st.lang.map_or("auto", |l| l.code());
-        let _ = std::fs::write(f, format!("lang={lang}\ntheme={theme}\n"));
+        let du = if st.decode_unicode { 1 } else { 0 };
+        let _ = std::fs::write(f, format!("lang={lang}\ntheme={theme}\ndecode_unicode={du}\n"));
     }
 }
 
@@ -812,6 +865,9 @@ unsafe fn build_menu(a: &App) {
         popup(file, enc, &tr!("&Кодування", "&Кодировка", "&Encoding"));
         a.menu_enc.set(enc);
         sep(file);
+        add(file, CMD_SAVE_DOC, &tr!("&Зберегти як (форматування / стиснення)…\tCtrl+S", "&Сохранить как (форматирование / сжатие)…\tCtrl+S", "&Save as (pretty / minified)…\tCtrl+S"));
+        add(file, CMD_SAVE_NODE, &tr!("Зберегти &вибраний вузол…\tCtrl+Shift+S", "Сохранить &выбранный узел…\tCtrl+Shift+S", "Save selected &node…\tCtrl+Shift+S"));
+        sep(file);
         let assoc = CreatePopupMenu();
         for (i, ext) in crate::assoc::EXTENSIONS.iter().enumerate() {
             add(assoc, CMD_ASSOC_BASE + i as u16, ext);
@@ -844,6 +900,11 @@ unsafe fn build_menu(a: &App) {
 
         let view = CreatePopupMenu();
         add(view, CMD_WRAP, &tr!("&Перенесення рядків у значенні", "&Перенос строк в значении", "&Wrap lines in value"));
+        add(view, CMD_DECODE_UNICODE, &tr!("&Розкодовувати \\uXXXX у значенні", "&Раскодировать \\uXXXX в значении", "&Decode \\uXXXX in value"));
+        sep(view);
+        add(view, CMD_STATS, &tr!("&Статистика файлу\tCtrl+I", "&Статистика файла\tCtrl+I", "File &statistics\tCtrl+I"));
+        sep(view);
+        add(view, CMD_TABLE, &tr!("&Таблиця (і експорт у CSV)…\tCtrl+T", "&Таблица (и экспорт в CSV)…\tCtrl+T", "&Table (and CSV export)…\tCtrl+T"));
         sep(view);
         let lang = CreatePopupMenu();
         add(lang, CMD_LANG_AUTO, &tr!("Як у системі", "Как в системе", "System default"));
@@ -862,6 +923,10 @@ unsafe fn build_menu(a: &App) {
         a.menu_lang.set(lang);
         a.menu_theme.set(th);
 
+        let marks = CreatePopupMenu();
+        popup(bar, marks, &tr!("&Закладки", "&Закладки", "&Bookmarks"));
+        a.menu_marks.set(marks);
+
         let help = CreatePopupMenu();
         add(help, CMD_ABOUT, &tr!("&Про програму", "&О программе", "&About"));
         popup(bar, help, &tr!("&Довідка", "&Справка", "&Help"));
@@ -872,6 +937,7 @@ unsafe fn build_menu(a: &App) {
             DestroyMenu(old);
         }
         rebuild_recent_menu(a);
+        rebuild_marks_menu(a);
         update_enc_menu(a);
     }
 }
@@ -909,6 +975,7 @@ unsafe fn update_enc_menu(a: &App) {
             CheckMenuItem(a.menu_assoc.get(), (CMD_ASSOC_BASE + i as u16) as u32, ck(crate::assoc::is_registered(ext)));
         }
         let st = a.settings.borrow();
+        CheckMenuItem(a.menu_view.get(), CMD_DECODE_UNICODE as u32, ck(st.decode_unicode));
         CheckMenuItem(a.menu_lang.get(), CMD_LANG_AUTO as u32, ck(st.lang.is_none()));
         for (i, l) in Lang::ALL.iter().enumerate() {
             CheckMenuItem(a.menu_lang.get(), (CMD_LANG_BASE + i as u16) as u32, ck(st.lang == Some(*l)));
@@ -1060,6 +1127,7 @@ fn open_path(a: &Rc<App>, path: PathBuf) {
 }
 
 fn clear_document(a: &App) {
+    tablewin::close_table();
     *a.doc.borrow_mut() = None;
     unsafe {
         send(a.tree.get(), TVM_DELETEITEM, 0, TVI_ROOT);
@@ -1127,6 +1195,12 @@ fn on_open_done(a: &Rc<App>) {
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             unsafe { set_text(a.hwnd.get(), &format!("{name} — JView {}", jview_core::version())) };
             remember_recent(a, &path);
+            a.history.borrow_mut().clear();
+            let removed = a.bookmarks.borrow_mut().validate(&path.display().to_string(), doc.file_size, &doc.view());
+            if removed > 0 {
+                save_bookmarks(&a.bookmarks.borrow());
+            }
+            unsafe { rebuild_marks_menu(a) };
             let v = doc.view();
             let top = outline::top_level(&v);
             let main = outline::main_root(&v, &top);
@@ -1137,11 +1211,13 @@ fn on_open_done(a: &Rc<App>) {
                     if first != 0 {
                         send(a.tree.get(), TVM_EXPAND, TVE_EXPAND as usize, first);
                         send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, first);
+                        record_selection(a);
                     }
                 }
                 SetFocus(a.tree.get());
             }
             file_status(a, &doc);
+            unsafe { update_search_cue(a) };
             let shown = path.display();
             if doc.file_size == 0 || doc.index.root.child_count == 0 {
                 a.set_status(0, &tr!("Файл порожній — у ньому немає даних", "Файл пустой — в нём нет данных", "The file is empty — it contains no data"));
@@ -1230,6 +1306,8 @@ unsafe fn insert_nodes(a: &App, parent: isize, nodes: Vec<Node>) {
         let Some(doc) = a.doc() else { return };
         let v = doc.view();
         let tree = a.tree.get();
+        let key = doc.path.display().to_string();
+        let marked: std::collections::HashSet<Option<u64>> = a.bookmarks.borrow().list(&key).iter().map(|m| Some(m.offset)).collect();
         send(tree, WM_SETREDRAW, 0, 0);
         for n in nodes {
             let mut text = wide(&outline::label(&v, &n));
@@ -1242,7 +1320,11 @@ unsafe fn insert_nodes(a: &App, parent: isize, nodes: Vec<Node>) {
             let mut tvis: TVINSERTSTRUCTW = std::mem::zeroed();
             tvis.hParent = parent;
             tvis.hInsertAfter = TVI_LAST;
-            tvis.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
+            tvis.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN | TVIF_STATE;
+            if marked.contains(&mark_offset(&nodes_ref(a, idx))) {
+                tvis.Anonymous.item.state = TVIS_BOLD;
+            }
+            tvis.Anonymous.item.stateMask = TVIS_BOLD;
             tvis.Anonymous.item.pszText = text.as_mut_ptr();
             tvis.Anonymous.item.lParam = idx as isize;
             tvis.Anonymous.item.cChildren = kids as i32;
@@ -1300,7 +1382,8 @@ unsafe fn on_selchanged(a: &App) {
         let Some(doc) = a.doc() else { return };
         let Some(n) = selected_node(a) else { return };
         let v = doc.view();
-        let text = crlf(&outline::value_text(&v, &n, VALUE_MAX_BYTES));
+        let decode = a.settings.borrow().decode_unicode;
+        let text = crlf(&outline::value_text_ex(&v, &n, VALUE_MAX_BYTES, decode));
         set_text(a.value.get(), &text);
         a.set_status(0, &outline::node_path(&v, &n));
         a.set_status(1, &outline::describe(&v, &n));
@@ -1340,6 +1423,7 @@ unsafe fn reveal(a: &App, off: u64) {
         if parent != TVI_ROOT {
             send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, parent);
             send(a.tree.get(), TVM_ENSUREVISIBLE, 0, parent);
+            record_selection(a);
         }
     }
 }
@@ -1421,6 +1505,9 @@ unsafe fn tree_context_menu(a: &App) {
             (CMD_COPY_VALUE, tr!("Копіювати значення", "Копировать значение", "Copy value")),
             (CMD_COPY_PATH, tr!("Копіювати шлях", "Копировать путь", "Copy path")),
             (CMD_COPY_KEY, tr!("Копіювати ключ", "Копировать ключ", "Copy key")),
+            (CMD_SAVE_NODE, tr!("Зберегти вузол у файл…", "Сохранить узел в файл…", "Save node to file…")),
+            (CMD_BM_TOGGLE, tr!("Закладка (додати / прибрати)", "Закладка (добавить / убрать)", "Bookmark (add / remove)")),
+            (CMD_TABLE, tr!("Показати таблицею…", "Показать таблицей…", "Show as table…")),
         ] {
             let w = wide(&t);
             AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
@@ -1430,7 +1517,385 @@ unsafe fn tree_context_menu(a: &App) {
     }
 }
 
+// ---------- сохранение в файл ----------
+/// Диалог «Сохранить как»: путь и режим (по выбранному типу файла).
+unsafe fn choose_save_file(a: &App, suggested: &str, xml: bool) -> Option<(PathBuf, ExportMode)> {
+    unsafe {
+        let mut buf = vec![0u16; 32768];
+        for (i, c) in suggested.encode_utf16().take(buf.len() - 1).enumerate() {
+            buf[i] = c;
+        }
+        let ext = if xml { "*.xml" } else { "*.json;*.jsonl;*.ndjson;*.geojson" };
+        let filter: Vec<u16> = tr!(
+            "З відступами\0{ext}\0Стиснутий (без пробілів)\0{ext}\0Як у файлі\0{ext}\0\0",
+            "С отступами\0{ext}\0Сжатый (без пробелов)\0{ext}\0Как в файле\0{ext}\0\0",
+            "Pretty (indented)\0{ext}\0Minified\0{ext}\0As in the file\0{ext}\0\0"
+        )
+        .encode_utf16()
+        .collect();
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = a.hwnd.get();
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR;
+        if GetSaveFileNameW(&mut ofn) == 0 {
+            return None;
+        }
+        let mode = match ofn.nFilterIndex {
+            2 => ExportMode::Minify,
+            3 => ExportMode::AsIs,
+            _ => ExportMode::Pretty,
+        };
+        Some((PathBuf::from(from_wide(&buf)), mode))
+    }
+}
+
+/// Один и тот же файл? (сравнение полных путей без учёта регистра)
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase(),
+        _ => false,
+    }
+}
+
+/// Сохранить весь документ (`node = false`) или выбранный узел.
+unsafe fn save_cmd(a: &App, node: bool) {
+    unsafe {
+        let Some(doc) = a.doc() else {
+            message(a, &tr!("Спочатку відкрийте файл.", "Сначала откройте файл.", "Open a file first."), MB_ICONINFORMATION);
+            return;
+        };
+        if a.saving.get() {
+            message(a, &tr!("Зачекайте: попереднє збереження ще триває.", "Подождите: предыдущее сохранение ещё идёт.", "Please wait: the previous save is still running."), MB_ICONINFORMATION);
+            return;
+        }
+        let sel = if node {
+            match selected_node(a) {
+                Some(n) => Some(n),
+                None => {
+                    message(a, &tr!("Виберіть вузол у дереві.", "Выберите узел в дереве.", "Select a node in the tree."), MB_ICONINFORMATION);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let src_name = doc.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "data.json".into());
+        let suggested = match &sel {
+            Some(n) => {
+                let v = doc.view();
+                let key = outline::key_text(&v, n).filter(|k| !k.is_empty()).unwrap_or_else(|| "node".into());
+                let key: String = key.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).take(60).collect();
+                format!("{key}{}", if doc.index.xml { ".xml" } else { ".json" })
+            }
+            None => export::suggested_name(&src_name, ExportMode::Pretty, doc.index.xml),
+        };
+        let Some((out, mode)) = choose_save_file(a, &suggested, doc.index.xml) else { return };
+        if same_file(&out, &doc.path) {
+            message(
+                a,
+                &tr!(
+                    "Не можна зберегти у файл, який зараз відкритий. Виберіть інше ім'я.",
+                    "Нельзя сохранить в файл, который сейчас открыт. Выберите другое имя.",
+                    "Cannot save into the file that is open now. Choose another name."
+                ),
+                MB_ICONWARNING,
+            );
+            return;
+        }
+        a.saving.set(true);
+        a.set_status(2, &tr!("Збереження…", "Сохранение…", "Saving…"));
+        let slot = a.save_result.clone();
+        let hwnd = a.hwnd.get() as isize;
+        std::thread::spawn(move || {
+            let r = write_export(&doc, sel.as_ref(), mode, &out, hwnd);
+            *slot.lock().unwrap() = Some((out, r));
+            PostMessageW(hwnd as HWND, WM_SAVE_DONE, 0, 0);
+        });
+    }
+}
+
+/// Пишет во временный файл рядом и переименовывает: при ошибке старый файл не портится.
+fn write_export(doc: &Document, node: Option<&Node>, mode: ExportMode, out: &Path, hwnd: isize) -> Result<bool, String> {
+    let mut tmp_name = out.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".jview-tmp");
+    let tmp = out.with_file_name(tmp_name);
+    let r = (|| -> std::io::Result<bool> {
+        let f = std::fs::File::create(&tmp)?;
+        let mut w = std::io::BufWriter::with_capacity(4 << 20, f);
+        let v = doc.view();
+        let mut last = u64::MAX;
+        let mut progress = |d: u64, t: u64| {
+            let pm = if t > 0 { d.min(t) * 1000 / t } else { 0 };
+            if pm / 5 != last / 5 {
+                last = pm;
+                unsafe { PostMessageW(hwnd as HWND, WM_SAVE_PROGRESS, pm as usize, 0) };
+            }
+            true
+        };
+        let done = match node {
+            Some(n) => export::export_node(&v, n, mode, &mut w, &mut progress)?,
+            None => export::export_document(&v, mode, &mut w, &mut progress)?,
+        };
+        std::io::Write::flush(&mut w)?;
+        drop(w);
+        if done {
+            std::fs::rename(&tmp, out)?;
+        }
+        Ok(done)
+    })();
+    if !matches!(r, Ok(true)) {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r.map_err(|e| e.to_string())
+}
+
+fn on_save_done(a: &App) {
+    a.saving.set(false);
+    let Some((out, r)) = a.save_result.lock().unwrap().take() else { return };
+    let shown = out.display();
+    match r {
+        Ok(true) => {
+            let size = std::fs::metadata(&out).map(|m| human_size(m.len())).unwrap_or_default();
+            a.set_status(2, &tr!("Збережено: {shown} ({size})", "Сохранено: {shown} ({size})", "Saved: {shown} ({size})"));
+        }
+        Ok(false) => a.set_status(2, &tr!("Збереження скасовано", "Сохранение отменено", "Save cancelled")),
+        Err(e) => {
+            a.set_status(2, &tr!("Не вдалося зберегти", "Не удалось сохранить", "Could not save"));
+            message(a, &tr!("Не вдалося зберегти файл:\n{shown}\n\n{e}", "Не удалось сохранить файл:\n{shown}\n\n{e}", "Could not save the file:\n{shown}\n\n{e}"), MB_ICONERROR);
+        }
+    }
+}
+
+// ---------- статистика ----------
+fn start_stats(a: &App) {
+    let Some(doc) = a.doc() else {
+        message(a, &tr!("Спочатку відкрийте файл.", "Сначала откройте файл.", "Open a file first."), MB_ICONINFORMATION);
+        return;
+    };
+    if a.stats_running.get() {
+        return;
+    }
+    a.stats_running.set(true);
+    a.set_status(2, &tr!("Статистика…", "Статистика…", "Statistics…"));
+    let slot = a.stats_result.clone();
+    let hwnd = a.hwnd.get() as isize;
+    let id = Arc::as_ptr(&doc) as usize;
+    std::thread::spawn(move || {
+        let mut last = u64::MAX;
+        let st = jview_core::stats::compute(&doc.view(), &mut |d, t| {
+            let pm = if t > 0 { d.min(t) * 1000 / t } else { 0 };
+            if pm / 10 != last / 10 {
+                last = pm;
+                unsafe { PostMessageW(hwnd as HWND, WM_STATS_PROGRESS, pm as usize, 0) };
+            }
+            true
+        });
+        *slot.lock().unwrap() = Some((id, st.map(|s| jview_core::stats::report(&s))));
+        unsafe { PostMessageW(hwnd as HWND, WM_STATS_DONE, 0, 0) };
+    });
+}
+
+/// Отчёт — в панель значения (его можно выделить и скопировать).
+fn on_stats_done(a: &App) {
+    a.stats_running.set(false);
+    let Some((id, text)) = a.stats_result.lock().unwrap().take() else { return };
+    let Some(doc) = a.doc() else { return };
+    if Arc::as_ptr(&doc) as usize != id {
+        return; // за это время открыли другой файл
+    }
+    let Some(text) = text else { return };
+    let name = doc.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let head = tr!("Статистика: {name}", "Статистика: {name}", "Statistics: {name}");
+    unsafe { set_text(a.value.get(), &crlf(&format!("{head}\n\n{text}"))) };
+    a.set_status(2, &tr!("Статистику показано праворуч", "Статистика показана справа", "Statistics shown on the right"));
+}
+
+// ---------- закладки и история ----------
+fn bookmarks_file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("JView").join("bookmarks.txt"))
+}
+
+fn load_bookmarks() -> Bookmarks {
+    bookmarks_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| Bookmarks::parse(&t)).unwrap_or_default()
+}
+
+fn save_bookmarks(b: &Bookmarks) {
+    if let Some(f) = bookmarks_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, b.serialize());
+    }
+}
+
+/// Смещение узла для закладки (только значения, не диапазоны).
+fn mark_offset(n: &Option<Node>) -> Option<u64> {
+    match n {
+        Some(Node::Value { child, .. }) => Some(child.value.start),
+        _ => None,
+    }
+}
+
+fn nodes_ref(a: &App, idx: usize) -> Option<Node> {
+    a.nodes.borrow().get(idx).cloned()
+}
+
+fn doc_key(a: &App) -> Option<(Arc<Document>, String)> {
+    let doc = a.doc()?;
+    let key = doc.path.display().to_string();
+    Some((doc, key))
+}
+
+/// Запомнить выбранный узел в истории переходов.
+fn record_selection(a: &App) {
+    let Some(doc) = a.doc() else { return };
+    let Some(n) = (unsafe { selected_node(a) }) else { return };
+    if let Some(off) = nav::node_offset(&doc.view(), &n) {
+        a.history.borrow_mut().visit(off);
+    }
+}
+
+fn go_history(a: &App, forward: bool) {
+    let off = {
+        let mut h = a.history.borrow_mut();
+        if forward { h.forward() } else { h.back() }
+    };
+    match off {
+        Some(o) => unsafe {
+            // переход по истории сам в историю не пишется: reveal запишет тот же узел,
+            // а History::visit повтор текущего пропускает
+            reveal(a, o);
+            SetFocus(a.tree.get());
+        },
+        None => a.set_status(
+            1,
+            &if forward { tr!("Далі нікуди", "Дальше некуда", "Nothing forward") } else { tr!("Назад нікуди", "Назад некуда", "Nothing back") },
+        ),
+    }
+}
+
+unsafe fn rebuild_marks_menu(a: &App) {
+    unsafe {
+        let m = a.menu_marks.get();
+        if m.is_null() {
+            return;
+        }
+        while GetMenuItemCount(m) > 0 {
+            DeleteMenu(m, 0, MF_BYPOSITION);
+        }
+        let add = |id: u16, text: &str, flags: u32| {
+            let w = wide(text);
+            AppendMenuW(m, MF_STRING | flags, id as usize, w.as_ptr());
+        };
+        add(CMD_BM_TOGGLE, &tr!("Додати / прибрати закладку\tCtrl+D", "Добавить / убрать закладку\tCtrl+D", "Add / remove bookmark\tCtrl+D"), 0);
+        add(CMD_BACK, &tr!("Назад\tAlt+←", "Назад\tAlt+←", "Back\tAlt+←"), 0);
+        add(CMD_FORWARD, &tr!("Вперед\tAlt+→", "Вперёд\tAlt+→", "Forward\tAlt+→"), 0);
+        AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+        let marks: Vec<nav::Bookmark> = match doc_key(a) {
+            Some((_, key)) => a.bookmarks.borrow().list(&key).to_vec(),
+            None => Vec::new(),
+        };
+        if marks.is_empty() {
+            add(0, &tr!("(закладок у цьому файлі немає)", "(закладок в этом файле нет)", "(no bookmarks in this file)"), MF_GRAYED);
+        }
+        for (i, mk) in marks.iter().enumerate() {
+            let mut p = mk.path.replace('&', "&&");
+            if p.chars().count() > 120 {
+                p = p.chars().take(120).collect::<String>() + "…";
+            }
+            add(CMD_BM_BASE + i as u16, &p, 0);
+        }
+        if !marks.is_empty() {
+            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            add(CMD_BM_CLEAR, &tr!("Видалити всі закладки цього файлу", "Удалить все закладки этого файла", "Remove all bookmarks of this file"), 0);
+        }
+        if a.dark.get() {
+            DrawMenuBar(a.hwnd.get());
+        }
+    }
+}
+
+fn toggle_bookmark(a: &App) {
+    let Some((doc, key)) = doc_key(a) else { return };
+    let Some(n) = (unsafe { selected_node(a) }) else { return };
+    let Some(off) = mark_offset(&Some(n.clone())) else {
+        a.set_status(1, &tr!("Закладку можна поставити лише на значення", "Закладку можно поставить только на значение", "Only values can be bookmarked"));
+        return;
+    };
+    let path = outline::node_path(&doc.view(), &n);
+    let added = a.bookmarks.borrow_mut().toggle(&key, doc.file_size, off, &path);
+    save_bookmarks(&a.bookmarks.borrow());
+    unsafe {
+        let item = send(a.tree.get(), TVM_GETNEXTITEM, TVGN_CARET as usize, 0);
+        if item != 0 {
+            let mut it: TVITEMW = std::mem::zeroed();
+            it.mask = TVIF_STATE | TVIF_HANDLE;
+            it.hItem = item;
+            it.stateMask = TVIS_BOLD;
+            it.state = if added { TVIS_BOLD } else { 0 };
+            send(a.tree.get(), TVM_SETITEMW, 0, &it as *const _ as isize);
+        }
+        rebuild_marks_menu(a);
+    }
+    a.set_status(1, &if added { tr!("Закладку додано", "Закладка добавлена", "Bookmark added") } else { tr!("Закладку прибрано", "Закладка убрана", "Bookmark removed") });
+}
+
+fn goto_bookmark(a: &App, i: usize) {
+    let Some((_, key)) = doc_key(a) else { return };
+    let off = a.bookmarks.borrow().list(&key).get(i).map(|m| m.offset);
+    if let Some(o) = off {
+        unsafe {
+            reveal(a, o);
+            SetFocus(a.tree.get());
+        }
+    }
+}
+
+fn clear_bookmarks(a: &App) {
+    let Some((_, key)) = doc_key(a) else { return };
+    a.bookmarks.borrow_mut().clear_file(&key);
+    save_bookmarks(&a.bookmarks.borrow());
+    // снять выделение жирным со всех узлов
+    unsafe {
+        fn walk(tree: HWND, mut it: isize) {
+            unsafe {
+                while it != 0 {
+                    let mut t: TVITEMW = std::mem::zeroed();
+                    t.mask = TVIF_STATE | TVIF_HANDLE;
+                    t.hItem = it;
+                    t.stateMask = TVIS_BOLD;
+                    send(tree, TVM_SETITEMW, 0, &t as *const _ as isize);
+                    walk(tree, send(tree, TVM_GETNEXTITEM, TVGN_CHILD as usize, it));
+                    it = send(tree, TVM_GETNEXTITEM, TVGN_NEXT as usize, it);
+                }
+            }
+        }
+        let tree = a.tree.get();
+        walk(tree, send(tree, TVM_GETNEXTITEM, TVGN_ROOT as usize, 0));
+        rebuild_marks_menu(a);
+    }
+}
+
 // ---------- поиск ----------
+/// Подсказка в строке поиска: обычная или пример запроса JSONPath / XPath.
+unsafe fn update_search_cue(a: &App) {
+    unsafe {
+        let query = send(a.scope.get(), CB_GETCURSEL, 0, 0) == 3;
+        let xml = a.doc().is_some_and(|d| d.index.xml);
+        let text = if !query {
+            tr!("Пошук (Enter)…", "Поиск (Enter)…", "Search (Enter)…")
+        } else if xml {
+            tr!("XPath, напр. //book[@id='5']/title (Enter)", "XPath, напр. //book[@id='5']/title (Enter)", "XPath, e.g. //book[@id='5']/title (Enter)")
+        } else {
+            tr!("JSONPath, напр. $.users[?(@.age > 30)].name (Enter)", "JSONPath, напр. $.users[?(@.age > 30)].name (Enter)", "JSONPath, e.g. $.users[?(@.age > 30)].name (Enter)")
+        };
+        let cue = wide(&text);
+        send(a.search.get(), EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
+    }
+}
+
 fn stop_search(a: &App) {
     if let Some(c) = a.search_cancel.borrow_mut().take() {
         c.store(true, Ordering::Relaxed);
@@ -1447,6 +1912,7 @@ fn start_search(a: &Rc<App>) {
     let scope = match unsafe { send(a.scope.get(), CB_GETCURSEL, 0, 0) } {
         1 => Scope::Keys,
         2 => Scope::Values,
+        3 => Scope::Query,
         _ => Scope::All,
     };
     let opts = unsafe {
@@ -1459,7 +1925,7 @@ fn start_search(a: &Rc<App>) {
             max_results: MAX_HITS,
         }
     };
-    if let Err(e) = search::build_regex(&opts) {
+    if let Err(e) = search::check(&opts, doc.index.xml) {
         message(a, &tr!("Помилка в запиті:\n{e}", "Ошибка в запросе:\n{e}", "Query error:\n{e}"), MB_ICONWARNING);
         return;
     }
@@ -1727,10 +2193,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         DestroyWindow(hwnd);
                     }
                     CMD_COPY_VALUE | CMD_COPY_PATH | CMD_COPY_KEY => copy_cmd(&a, id),
+                    CMD_SAVE_DOC => save_cmd(&a, false),
+                    CMD_SAVE_NODE => save_cmd(&a, true),
                     CMD_FIND => {
                         SetFocus(a.search.get());
                         send(a.search.get(), EM_SETSEL, 0, -1);
                     }
+                    CMD_STATS => start_stats(&a),
+                    CMD_BM_TOGGLE => toggle_bookmark(&a),
+                    CMD_BACK => go_history(&a, false),
+                    CMD_FORWARD => go_history(&a, true),
+                    CMD_BM_CLEAR => clear_bookmarks(&a),
+                    _ if (CMD_BM_BASE..CMD_BM_BASE + nav::MARKS_MAX as u16).contains(&id) => goto_bookmark(&a, (id - CMD_BM_BASE) as usize),
+                    CMD_TABLE => tablewin::open_table(&a),
                     CMD_NEXT => step_result(&a, 1),
                     CMD_PREV => step_result(&a, -1),
                     CMD_GOTO_ERROR => {
@@ -1742,6 +2217,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                             None => message(&a, &tr!("У файлі немає помилок.", "В файле нет ошибок.", "The file has no errors."), MB_ICONINFORMATION),
                         }
+                    }
+                    CMD_DECODE_UNICODE => {
+                        let on = !a.settings.borrow().decode_unicode;
+                        a.settings.borrow_mut().decode_unicode = on;
+                        save_settings(&a.settings.borrow());
+                        update_enc_menu(&a);
+                        on_selchanged(&a);
                     }
                     CMD_WRAP => {
                         a.wrap.set(!a.wrap.get());
@@ -1795,6 +2277,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     x if x == ID_FIND as u16 && notify == BN_CLICKED => start_search(&a),
+                    x if x == ID_SCOPE as u16 && notify == CBN_SELCHANGE => update_search_cue(&a),
                     x if x == ID_STOP as u16 && notify == BN_CLICKED => stop_search(&a),
                     _ => return DefWindowProcW(hwnd, msg, wp, lp),
                 }
@@ -1805,7 +2288,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if hdr.hwndFrom == a.tree.get() {
                     match hdr.code {
                         TVN_ITEMEXPANDINGW => on_expanding(&a, &*(lp as *const NMTREEVIEWW)),
-                        TVN_SELCHANGEDW => on_selchanged(&a),
+                        TVN_SELCHANGEDW => {
+                            on_selchanged(&a);
+                            if (*(lp as *const NMTREEVIEWW)).action == TVC_BYMOUSE {
+                                record_selection(&a);
+                            }
+                        }
                         NM_RCLICK => {
                             tree_context_menu(&a);
                             return 1;
@@ -1853,11 +2341,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 on_open_done(&a);
                 0
             }
+            WM_SAVE_PROGRESS => {
+                let pct = wp / 10;
+                a.set_status(2, &tr!("Збереження… {pct}%", "Сохранение… {pct}%", "Saving… {pct}%"));
+                0
+            }
+            WM_SAVE_DONE => {
+                on_save_done(&a);
+                0
+            }
+            WM_STATS_PROGRESS => {
+                let pct = wp / 10;
+                a.set_status(2, &tr!("Статистика… {pct}%", "Статистика… {pct}%", "Statistics… {pct}%"));
+                0
+            }
+            WM_STATS_DONE => {
+                on_stats_done(&a);
+                0
+            }
             WM_SEARCH_UPDATE | WM_SEARCH_DONE => {
                 if wp == a.search_gen.get() {
                     on_search_update(&a, msg == WM_SEARCH_DONE);
                 }
                 0
+            }
+            WM_APPCOMMAND => {
+                // кнопки «назад» / «вперёд» на мыши и клавиатуре
+                match (lp >> 16) as u32 & 0x0FFF {
+                    1 => go_history(&a, false), // APPCOMMAND_BROWSER_BACKWARD
+                    2 => go_history(&a, true),  // APPCOMMAND_BROWSER_FORWARD
+                    _ => return DefWindowProcW(hwnd, msg, wp, lp),
+                }
+                1
             }
             WM_DESTROY => {
                 stop_search(&a);

@@ -480,7 +480,7 @@ pub(crate) fn locate(v: &View, off: u64) -> Location {
 
 /// Раскодировать сущности XML (&lt; &amp; &#123; &#x1F; ...). Не больше `max_chars` символов.
 pub fn unescape(s: &[u8], max_chars: usize) -> (String, bool) {
-    let mut out = String::with_capacity(s.len().min(max_chars * 4));
+    let mut out = String::with_capacity(s.len().min(max_chars.saturating_mul(4)));
     let text = String::from_utf8_lossy(s);
     let mut chars = 0usize;
     let mut rest: &str = &text;
@@ -711,12 +711,22 @@ pub(crate) fn describe(v: &View, ch: &Child, size: String) -> String {
 
 /// Красивая печать XML (отступы по вложенности). Возвращает true, если обрезано.
 pub fn pretty(src: &[u8], indent: &str, max: usize, out: &mut Vec<u8>) -> bool {
+    pretty_to(src, indent, true, &mut crate::format::VecSink { out, max })
+}
+
+/// Красивая печать в любой [`crate::format::Sink`]. `lines = false` — без переводов
+/// строк и отступов (сжатый XML: убираются пробелы между тегами).
+/// Возвращает true, если остановлено раньше конца.
+pub fn pretty_to(src: &[u8], indent: &str, lines: bool, out: &mut dyn crate::format::Sink) -> bool {
     let n = src.len();
     let mut depth = 0usize;
     let mut i = 0usize;
     let mut inline_text = false; // текст сразу после открывающего тега
     let mut first = true;
-    let nl = |out: &mut Vec<u8>, depth: usize, first: &mut bool| {
+    let nl = |out: &mut dyn crate::format::Sink, depth: usize, first: &mut bool| {
+        if !lines {
+            return;
+        }
         if !*first {
             out.push(b'\n');
         }
@@ -726,7 +736,7 @@ pub fn pretty(src: &[u8], indent: &str, max: usize, out: &mut Vec<u8>) -> bool {
         }
     };
     while i < n {
-        if out.len() >= max {
+        if out.stop(i) {
             return true;
         }
         if src[i] != b'<' {
