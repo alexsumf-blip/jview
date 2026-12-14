@@ -1,6 +1,7 @@
 //! jview-core — ядро просмотрщика JSON (позже и XML) для огромных файлов.
 
 pub mod encoding;
+pub mod export;
 pub mod format;
 pub mod i18n;
 pub mod index;

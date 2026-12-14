@@ -421,3 +421,59 @@ pub extern "system" fn Java_com_jview_app_Native_hitRow<'l>(mut env: JNIEnv<'l>,
     });
     ret_str(&mut env, &row.unwrap_or_default())
 }
+
+// ---------- сохранение в файл ----------
+
+/// Сохранить документ (node = null) или узел в файл `fd` (владение переходит к нам).
+/// mode: 0 — с отступами, 1 — сжато, 2 — как в файле.
+/// Возвращает 0 — готово, 1 — отменено; ошибка записи — исключение.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_export<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    h: jlong,
+    node: JLongArray<'l>,
+    mode: jint,
+    fd: jint,
+    listener: JObject<'l>,
+) -> jint {
+    // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let Some(s) = session(h) else {
+        throw(&mut env, "no document");
+        return 1;
+    };
+    let mode = jview_core::export::ExportMode::from_code(mode);
+    let v = s.doc.view();
+    let raw = read_longs(&mut env, &node);
+    let n = if raw.is_empty() { None } else { decode(&v, &raw) };
+    let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
+    let r = {
+        let mut progress = |d: u64, t: u64| call_progress(&mut env, &listener, 5, d, t);
+        match &n {
+            Some(n) => jview_core::export::export_node(&v, n, mode, &mut w, &mut progress),
+            None => jview_core::export::export_document(&v, mode, &mut w, &mut progress),
+        }
+    };
+    let r = r.and_then(|done| std::io::Write::flush(&mut w).map(|_| done)).and_then(|done| {
+        let f = w.into_inner().map_err(|e| e.into_error())?;
+        f.sync_all().or(Ok::<(), std::io::Error>(()))?;
+        Ok(done)
+    });
+    match r {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(e) => {
+            throw(&mut env, &e.to_string());
+            1
+        }
+    }
+}
+
+/// Имя файла по умолчанию: «data.pretty.json», «data.min.json»…
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_suggestedName<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, name: JString<'l>, mode: jint, xml: jni::sys::jboolean) -> jstring {
+    let name = jstr(&mut env, &name).unwrap_or_default();
+    let t = jview_core::export::suggested_name(&name, jview_core::export::ExportMode::from_code(mode), xml != 0);
+    ret_str(&mut env, &t)
+}

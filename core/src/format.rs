@@ -1,21 +1,138 @@
 //! Переформатирование JSON «на лету» по сырым байтам (без разбора в дерево).
 
 use memchr::memchr2;
+use std::io::Write;
+
+/// Куда пишет форматирование: в память (`Vec<u8>`) или в файл ([`WriteSink`]).
+pub trait Sink {
+    fn push(&mut self, b: u8);
+    fn extend_from_slice(&mut self, s: &[u8]);
+    /// Вызывается перед каждым шагом с текущей позицией во входе;
+    /// true — остановиться (достигнут предел, ошибка записи или отмена).
+    fn stop(&mut self, pos: usize) -> bool;
+}
+
+/// Вывод в память с ограничением размера.
+pub struct VecSink<'a> {
+    pub out: &'a mut Vec<u8>,
+    pub max: usize,
+}
+
+impl Sink for VecSink<'_> {
+    fn push(&mut self, b: u8) {
+        self.out.push(b);
+    }
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        self.out.extend_from_slice(s);
+    }
+    fn stop(&mut self, _pos: usize) -> bool {
+        self.out.len() >= self.max
+    }
+}
+
+/// Потоковый вывод в `Write` с буфером, прогрессом и отменой.
+/// После работы проверьте `error` и `cancelled`.
+pub struct WriteSink<'a> {
+    w: &'a mut dyn Write,
+    buf: Vec<u8>,
+    /// Смещение начала входа в документе (для прогресса).
+    pub base: u64,
+    pub total: u64,
+    next_report: usize,
+    progress: &'a mut dyn FnMut(u64, u64) -> bool,
+    pub error: Option<std::io::Error>,
+    pub cancelled: bool,
+}
+
+const SINK_BUF: usize = 1 << 20;
+const SINK_REPORT: usize = 4 << 20;
+
+impl<'a> WriteSink<'a> {
+    pub fn new(w: &'a mut dyn Write, total: u64, progress: &'a mut dyn FnMut(u64, u64) -> bool) -> Self {
+        WriteSink { w, buf: Vec::with_capacity(SINK_BUF + 4096), base: 0, total, next_report: 0, progress, error: None, cancelled: false }
+    }
+
+    fn drain(&mut self) {
+        if self.error.is_none() && !self.buf.is_empty() {
+            if let Err(e) = self.w.write_all(&self.buf) {
+                self.error = Some(e);
+            }
+        }
+        self.buf.clear();
+    }
+
+    /// Дописать остаток буфера. Ok(true) — всё записано, Ok(false) — отменено.
+    pub fn finish(mut self) -> std::io::Result<bool> {
+        self.drain();
+        if let Some(e) = self.error.take() {
+            return Err(e);
+        }
+        if self.cancelled {
+            return Ok(false);
+        }
+        self.w.flush()?;
+        Ok(true)
+    }
+
+    /// Начать новый кусок входа (смещение `base` в документе).
+    pub fn rebase(&mut self, base: u64) {
+        self.base = base;
+        self.next_report = 0;
+    }
+}
+
+impl Sink for WriteSink<'_> {
+    fn push(&mut self, b: u8) {
+        self.buf.push(b);
+        if self.buf.len() >= SINK_BUF {
+            self.drain();
+        }
+    }
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        if s.len() >= SINK_BUF {
+            self.drain();
+            if self.error.is_none() {
+                if let Err(e) = self.w.write_all(s) {
+                    self.error = Some(e);
+                }
+            }
+            return;
+        }
+        self.buf.extend_from_slice(s);
+        if self.buf.len() >= SINK_BUF {
+            self.drain();
+        }
+    }
+    fn stop(&mut self, pos: usize) -> bool {
+        if pos >= self.next_report {
+            self.next_report = pos + SINK_REPORT;
+            if !(self.progress)(self.base + pos as u64, self.total) {
+                self.cancelled = true;
+            }
+        }
+        self.error.is_some() || self.cancelled
+    }
+}
 
 /// Красивая печать `src` с отступом `indent`. Останавливается, когда вывод
 /// достиг `max` байт; возвращает true, если результат обрезан.
 pub fn pretty(src: &[u8], indent: &str, max: usize, out: &mut Vec<u8>) -> bool {
+    pretty_to(src, indent, &mut VecSink { out, max })
+}
+
+/// Красивая печать в любой [`Sink`]. Возвращает true, если остановлено раньше конца.
+pub fn pretty_to(src: &[u8], indent: &str, out: &mut dyn Sink) -> bool {
     let mut depth = 0usize;
     let mut i = 0usize;
     let n = src.len();
-    let nl = |out: &mut Vec<u8>, depth: usize| {
+    let nl = |out: &mut dyn Sink, depth: usize| {
         out.push(b'\n');
         for _ in 0..depth {
             out.extend_from_slice(indent.as_bytes());
         }
     };
     while i < n {
-        if out.len() >= max {
+        if out.stop(i) {
             return true;
         }
         let c = src[i];
@@ -84,9 +201,17 @@ pub fn pretty(src: &[u8], indent: &str, max: usize, out: &mut Vec<u8>) -> bool {
 
 /// Минификация: убирает все пробелы вне строк.
 pub fn minify(src: &[u8], out: &mut Vec<u8>) {
+    minify_to(src, &mut VecSink { out, max: usize::MAX });
+}
+
+/// Минификация в любой [`Sink`]. Возвращает true, если остановлено раньше конца.
+pub fn minify_to(src: &[u8], out: &mut dyn Sink) -> bool {
     let mut i = 0usize;
     let n = src.len();
     while i < n {
+        if out.stop(i) {
+            return true;
+        }
         let c = src[i];
         if c == b'"' {
             let s = i;
@@ -108,13 +233,18 @@ pub fn minify(src: &[u8], out: &mut Vec<u8>) {
                 }
             }
             out.extend_from_slice(&src[s..i.min(n)]);
-        } else {
-            if !matches!(c, b' ' | b'\t' | b'\r' | b'\n') {
-                out.push(c);
-            }
+        } else if matches!(c, b' ' | b'\t' | b'\r' | b'\n') {
             i += 1;
+        } else {
+            // кусок без пробелов и кавычек — одним вызовом
+            let s = i;
+            while i < n && !matches!(src[i], b' ' | b'\t' | b'\r' | b'\n' | b'"') {
+                i += 1;
+            }
+            out.extend_from_slice(&src[s..i]);
         }
     }
+    false
 }
 
 #[cfg(test)]

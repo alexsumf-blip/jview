@@ -75,4 +75,17 @@
     <string name="size_mb">%1$.1f МБ</string>
     <string name="size_kb">%1$.1f КБ</string>
     <string name="size_b">%1$d Б</string>
+    <string name="menu_save">Сохранить как…</string>
+    <string name="menu_save_node">Сохранить выбранный узел…</string>
+    <string name="save_title">Сохранить файл</string>
+    <string name="save_node_title">Сохранить узел</string>
+    <string name="save_pretty">С отступами</string>
+    <string name="save_min">Сжатый (без пробелов)</string>
+    <string name="save_asis">Как в файле</string>
+    <string name="saving">Сохранение… %1$d%%</string>
+    <string name="saved">Сохранено: %1$s</string>
+    <string name="save_failed">Не удалось сохранить: %1$s</string>
+    <string name="save_busy">Подождите, идёт сохранение</string>
+    <string name="select_node_first">Выберите узел в дереве</string>
+    <string name="save_to_file">Сохранить…</string>
 </resources>
