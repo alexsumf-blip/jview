@@ -19,6 +19,7 @@
     <string name="menu_goto_error">Перейти до помилки</string>
     <string name="menu_language">Мова…</string>
     <string name="menu_theme">Тема…</string>
+    <string name="menu_decode_unicode">Розкодовувати \\uXXXX у значенні</string>
     <string name="menu_about">Про програму</string>
     <string name="no_file_passed">Застосунок не передав файл</string>
     <string name="nothing_shared">Застосунок не передав ні файлу, ні тексту</string>
@@ -84,4 +85,34 @@
     <string name="csv_comma">CSV (роздільник ,)</string>
     <string name="csv_saved">CSV збережено: %1$s</string>
     <string name="csv_failed">Не вдалося зберегти CSV: %1$s</string>
+    <string name="scope_query">Запит JSONPath / XPath</string>
+    <string name="hint_jsonpath">$.users[?(@.age &gt; 30)].name</string>
+    <string name="hint_xpath">//book[@id=\'5\']/title</string>
+    <string name="menu_save">Зберегти як…</string>
+    <string name="menu_save_node">Зберегти вибраний вузол…</string>
+    <string name="save_title">Зберегти файл</string>
+    <string name="save_node_title">Зберегти вузол</string>
+    <string name="save_pretty">З відступами</string>
+    <string name="save_min">Стиснутий (без пробілів)</string>
+    <string name="save_asis">Як у файлі</string>
+    <string name="saving">Збереження… %1$d%%</string>
+    <string name="saved">Збережено: %1$s</string>
+    <string name="save_failed">Не вдалося зберегти: %1$s</string>
+    <string name="save_busy">Зачекайте, триває збереження</string>
+    <string name="select_node_first">Виберіть вузол у дереві</string>
+    <string name="save_to_file">Зберегти…</string>
+    <string name="menu_stats">Статистика файлу</string>
+    <string name="stats_progress">Статистика… %1$d%%</string>
+    <string name="stats_title">Статистика: %1$s</string>
+    <string name="menu_back">← Назад</string>
+    <string name="menu_forward">Вперед →</string>
+    <string name="menu_bookmark">Закладка (додати / прибрати)</string>
+    <string name="menu_bookmarks">Закладки…</string>
+    <string name="bookmarks_title">Закладки</string>
+    <string name="bookmark_added">Закладку додано</string>
+    <string name="bookmark_removed">Закладку прибрано</string>
+    <string name="no_bookmarks">У цьому файлі немає закладок</string>
+    <string name="cannot_bookmark">Закладку можна поставити лише на значення у збереженому файлі</string>
+    <string name="nothing_back">Назад нікуди</string>
+    <string name="nothing_forward">Далі нікуди</string>
 </resources>

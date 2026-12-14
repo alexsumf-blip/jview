@@ -12,6 +12,8 @@ pub enum Scope {
     All,
     Keys,
     Values,
+    /// `pattern` — запрос JSONPath (для JSON) или XPath (для XML), см. [`crate::query`].
+    Query,
 }
 
 #[derive(Clone, Debug)]
@@ -112,7 +114,18 @@ pub fn build_regex(o: &SearchOptions) -> Result<Regex, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Проверить запрос до запуска: Ok или текст ошибки.
+/// `xml` — открыт XML (запрос будет XPath, иначе JSONPath).
+pub fn check(o: &SearchOptions, xml: bool) -> Result<(), String> {
+    if o.scope == Scope::Query {
+        crate::query::parse(&o.pattern, xml).map(|_| ())
+    } else {
+        build_regex(o).map(|_| ())
+    }
+}
+
 /// Ищет от смещения `from`. Каждое совпадение отдаётся в `on_hit`.
+/// Для `Scope::Query` выполняет запрос JSONPath / XPath (с начала документа).
 pub fn search(
     v: &View,
     o: &SearchOptions,
@@ -120,6 +133,10 @@ pub fn search(
     progress: &mut dyn FnMut(u64, u64) -> bool,
     on_hit: &mut dyn FnMut(Hit),
 ) -> Result<SearchEnd, String> {
+    if o.scope == Scope::Query {
+        let q = crate::query::parse(&o.pattern, v.idx.xml)?;
+        return Ok(crate::query::run(v, &q, o.max_results, progress, on_hit));
+    }
     const CHUNK: usize = 32 << 20;
     const OVERLAP: usize = 64 << 10;
     let re = build_regex(o)?;
@@ -143,7 +160,7 @@ pub fn search(
                 let ok = match o.scope {
                     Scope::Keys => loc.place == HitPlace::Key,
                     Scope::Values => loc.place == HitPlace::Value,
-                    Scope::All => true,
+                    Scope::All | Scope::Query => true,
                 };
                 if !ok {
                     continue;

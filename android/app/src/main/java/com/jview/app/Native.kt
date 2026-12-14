@@ -1,6 +1,6 @@
 package com.jview.app
 
-/** Колбэк прогресса из Rust. phase: 0 — проверка кодировки, 1 — перекодирование, 2 — индексация, 3 — поиск. */
+/** Колбэк прогресса из Rust. phase: 0 — проверка кодировки, 1 — перекодирование, 2 — индексация, 3 — поиск, 5 — сохранение. */
 fun interface Progress {
     /** Вернуть false, чтобы отменить операцию. */
     fun onProgress(phase: Int, done: Long, total: Long): Boolean
@@ -30,19 +30,32 @@ object Native {
     /** Какой узел верхнего уровня раскрыть сразу (-1 — никакой). */
     @JvmStatic external fun mainRoot(h: Long): Int
     @JvmStatic external fun expand(h: Long, node: LongArray): String
-    @JvmStatic external fun value(h: Long, node: LongArray, maxBytes: Int): String
+    @JvmStatic external fun value(h: Long, node: LongArray, maxBytes: Int, decodeUnicode: Boolean): String
     @JvmStatic external fun copyValue(h: Long, node: LongArray, maxBytes: Int): String?
     @JvmStatic external fun path(h: Long, node: LongArray): String
     @JvmStatic external fun describe(h: Long, node: LongArray): String
     @JvmStatic external fun key(h: Long, node: LongArray): String
     @JvmStatic external fun positions(h: Long, offset: Long): LongArray
 
-    /** flags: 1 — regex, 2 — регистр, 4 — слово. scope: 0 — везде, 1 — ключи, 2 — значения.
+    /** flags: 1 — regex, 2 — регистр, 4 — слово. scope: 0 — везде, 1 — ключи, 2 — значения, 3 — запрос JSONPath (JSON) / XPath (XML).
      *  Результат: 0 — готово, 1 — лимит, 2 — отменено. Ошибка запроса — RuntimeException. */
     @JvmStatic external fun search(h: Long, pattern: String, flags: Int, scope: Int, maxResults: Int, listener: Progress?): Int
     @JvmStatic external fun hitCount(h: Long): Int
     @JvmStatic external fun hitOffset(h: Long, i: Int): Long
     @JvmStatic external fun hitRow(h: Long, i: Int): String
+
+    /** Сохранить документ (node = null) или узел в fd (владение переходит к ядру).
+     *  mode: 0 — с отступами, 1 — сжато, 2 — как в файле. Результат: 0 — готово, 1 — отменено.
+     *  Прогресс приходит с phase = 5. Ошибка записи — RuntimeException. */
+    @JvmStatic external fun export(h: Long, node: LongArray?, mode: Int, fd: Int, listener: Progress?): Int
+    /** Имя файла по умолчанию для сохранения. */
+    @JvmStatic external fun suggestedName(name: String, mode: Int, xml: Boolean): String
+
+    /** Статистика по файлу (готовый текст); null — отменено. Прогресс с phase = 6. */
+    @JvmStatic external fun stats(h: Long, listener: Progress?): String?
+
+    /** Путь узла, значение которого начинается в offset (пустая строка — нет такого). */
+    @JvmStatic external fun pathAt(h: Long, offset: Long): String
 
     /** Таблица для узла (null — весь документ NDJSON): число строк или -1. */
     @JvmStatic external fun tableOpen(h: Long, node: LongArray?): Long
