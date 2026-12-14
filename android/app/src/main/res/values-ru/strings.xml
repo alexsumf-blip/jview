@@ -137,4 +137,9 @@
     <string name="menu_validate">Проверить по схеме…</string>
     <string name="validate_running">Проверка по схеме… %1$d%%</string>
     <string name="validate_other">Другая схема…</string>
+    <string name="menu_new_tab">Новая вкладка</string>
+    <string name="menu_close_tab">Закрыть вкладку</string>
+    <string name="new_tab">Новая вкладка</string>
+    <string name="remove_from_recent">Убрать из списка</string>
+    <string name="tab_busy">Подождите: идёт открытие, сохранение, поиск или подсчёт</string>
 </resources>

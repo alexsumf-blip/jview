@@ -4,6 +4,7 @@
 use crate::theme::{self, dark};
 
 mod tablewin;
+mod tabs;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
@@ -45,6 +46,7 @@ const ID_SCOPE: i32 = 107;
 const ID_FIND: i32 = 108;
 const ID_STOP: i32 = 109;
 const ID_RESULTS: i32 = 110;
+const ID_START: i32 = 111;
 
 const CMD_OPEN: u16 = 1001;
 const CMD_REOPEN: u16 = 1002;
@@ -77,6 +79,10 @@ const CMD_FORWARD: u16 = 1062;
 const CMD_BM_CLEAR: u16 = 1063;
 const CMD_BM_BASE: u16 = 1500;
 const CMD_TABLE: u16 = 1070;
+const CMD_TAB_NEW: u16 = 1600;
+const CMD_TAB_CLOSE: u16 = 1601;
+const CMD_TAB_NEXT: u16 = 1602;
+const CMD_TAB_PREV: u16 = 1603;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -260,6 +266,14 @@ struct App {
     history: RefCell<History>,
     bookmarks: RefCell<Bookmarks>,
     menu_marks: Cell<HMENU>,
+    /// Вкладки: состояние текущей живёт в полях выше, остальных — в `Tab`.
+    tabs: RefCell<Vec<tabs::Tab>>,
+    cur_tab: Cell<usize>,
+    tabbar: Cell<HWND>,
+    /// Стартовый экран: список недавних файлов (виден, когда вкладка пустая).
+    start: Cell<HWND>,
+    /// Файлы, которые ждут открытия (перетащили несколько сразу).
+    pending_open: RefCell<std::collections::VecDeque<PathBuf>>,
 }
 
 thread_local! {
@@ -453,6 +467,11 @@ pub fn run() {
             history: RefCell::new(History::new()),
             bookmarks: RefCell::new(load_bookmarks()),
             menu_marks: Cell::new(std::ptr::null_mut()),
+            tabs: RefCell::new(tabs::initial()),
+            cur_tab: Cell::new(0),
+            tabbar: Cell::new(std::ptr::null_mut()),
+            start: Cell::new(std::ptr::null_mut()),
+            pending_open: RefCell::new(std::collections::VecDeque::new()),
         });
         i18n::set_lang(effective_lang(&a.settings.borrow()));
         {
@@ -488,10 +507,13 @@ pub fn run() {
         ShowWindow(hwnd, SW_SHOWDEFAULT);
         UpdateWindow(hwnd);
 
-        if let Some(p) = std::env::args_os().nth(1) {
-            open_path(&a, PathBuf::from(p));
-        } else {
-            a.set_status(0, &open_hint());
+        a.set_status(0, &open_hint());
+        // JView.exe a.json b.xml — каждый файл в своей вкладке
+        for p in std::env::args_os().skip(1) {
+            tabs::open_in_tab(&a, PathBuf::from(p));
+        }
+        if a.doc().is_none() && !a.opening.get() {
+            SetFocus(a.start.get());
         }
 
         let accels = [
@@ -513,6 +535,13 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_LEFT, cmd: CMD_BACK },
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_RIGHT, cmd: CMD_FORWARD },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'T' as u16, cmd: CMD_TABLE },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'N' as u16, cmd: CMD_TAB_NEW },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'W' as u16, cmd: CMD_TAB_CLOSE },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_F4, cmd: CMD_TAB_CLOSE },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_TAB, cmd: CMD_TAB_NEXT },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: VK_TAB, cmd: CMD_TAB_PREV },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_NEXT, cmd: CMD_TAB_NEXT },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_PRIOR, cmd: CMD_TAB_PREV },
         ];
         let haccel = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
@@ -526,6 +555,17 @@ pub fn run() {
                 if msg.wParam == VK_ESCAPE as usize {
                     stop_search(&a);
                     SetFocus(a.tree.get());
+                    continue;
+                }
+            }
+            if msg.message == WM_KEYDOWN && msg.hwnd == a.start.get() {
+                if msg.wParam == VK_RETURN as usize {
+                    let i = send(a.start.get(), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+                    tabs::start_activate(&a, i as i32);
+                    continue;
+                }
+                if msg.wParam == VK_DELETE as usize {
+                    tabs::start_delete(&a);
                     continue;
                 }
             }
@@ -677,6 +717,9 @@ unsafe fn create_children(a: &App, hinst: HINSTANCE) {
         ShowWindow(res, SW_HIDE);
         a.results.set(res);
 
+        a.tabbar.set(tabs::create_bar(a, hinst));
+        a.start.set(tabs::create_start(a, hinst));
+
         let status = child(a, hinst, 0, STATUSCLASSNAMEW, "", SBARS_SIZEGRIP, ID_STATUS);
         a.status.set(status);
         relabel(a);
@@ -717,6 +760,8 @@ unsafe fn relabel(a: &App) {
         }
         a.hit_cache.borrow_mut().clear();
         InvalidateRect(a.results.get(), std::ptr::null(), 1);
+        tabs::fill_start(a);
+        InvalidateRect(a.tabbar.get(), std::ptr::null(), 1);
     }
 }
 
@@ -942,7 +987,7 @@ unsafe fn apply_theme(a: &App) {
         theme::title_bar(hwnd, is_dark);
 
         // системные темы элементов (тёмные — только Windows 10 1903+)
-        for h in [a.tree.get(), a.results.get(), a.value.get(), a.btn_find.get(), a.btn_stop.get()] {
+        for h in [a.tree.get(), a.results.get(), a.start.get(), a.value.get(), a.btn_find.get(), a.btn_stop.get()] {
             theme::allow_dark(h, is_dark);
             theme::set_theme(h, Some(if sys_dark { "DarkMode_Explorer" } else { "Explorer" }));
         }
@@ -954,13 +999,15 @@ unsafe fn apply_theme(a: &App) {
                 theme::set_theme(h, None);
             }
         }
-        let header = send(a.results.get(), LVM_GETHEADER, 0, 0) as HWND;
-        if !header.is_null() {
-            theme::allow_dark(header, is_dark);
-            if sys_dark {
-                theme::set_theme(header, Some("DarkMode_ItemsView"));
-            } else {
-                theme::set_theme(header, None);
+        for list in [a.results.get(), a.start.get()] {
+            let header = send(list, LVM_GETHEADER, 0, 0) as HWND;
+            if !header.is_null() {
+                theme::allow_dark(header, is_dark);
+                if sys_dark {
+                    theme::set_theme(header, Some("DarkMode_ItemsView"));
+                } else {
+                    theme::set_theme(header, None);
+                }
             }
         }
         // флажки и строка состояния: в тёмной теме — без системной темы, чтобы цвета применились
@@ -979,6 +1026,12 @@ unsafe fn apply_theme(a: &App) {
         send(res, LVM_SETBKCOLOR, 0, lbg as isize);
         send(res, LVM_SETTEXTBKCOLOR, 0, lbg as isize);
         send(res, LVM_SETTEXTCOLOR, 0, ltext as isize);
+        for l in [a.start.get()] {
+            send(l, LVM_SETBKCOLOR, 0, lbg as isize);
+            send(l, LVM_SETTEXTBKCOLOR, 0, lbg as isize);
+            send(l, LVM_SETTEXTCOLOR, 0, ltext as isize);
+        }
+        InvalidateRect(a.tabbar.get(), std::ptr::null(), 1);
 
         update_enc_menu(a);
         SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
@@ -1004,6 +1057,8 @@ unsafe fn build_menu(a: &App) {
         let bar = CreateMenu();
         let file = CreatePopupMenu();
         add(file, CMD_OPEN, &tr!("&Відкрити…\tCtrl+O", "&Открыть…\tCtrl+O", "&Open…\tCtrl+O"));
+        add(file, CMD_TAB_NEW, &tr!("&Нова вкладка\tCtrl+N", "&Новая вкладка\tCtrl+N", "&New tab\tCtrl+N"));
+        add(file, CMD_TAB_CLOSE, &tr!("&Закрити вкладку\tCtrl+W", "&Закрыть вкладку\tCtrl+W", "&Close tab\tCtrl+W"));
         add(file, CMD_REOPEN, &tr!("Відкрити &знову\tF5", "Открыть &заново\tF5", "&Reopen\tF5"));
         add(file, CMD_DIFF, &tr!("&Порівняти з іншим файлом…\tCtrl+Shift+D", "&Сравнить с другим файлом…\tCtrl+Shift+D", "&Compare with another file…\tCtrl+Shift+D"));
         add(file, CMD_VALIDATE, &tr!("Перевірити за с&хемою…\tCtrl+Shift+V", "Проверить по с&хеме…\tCtrl+Shift+V", "&Validate against schema…\tCtrl+Shift+V"));
@@ -1167,13 +1222,24 @@ fn remember_recent(a: &App, p: &Path) {
         r.retain(|x| x != p);
         r.insert(0, p.to_path_buf());
         r.truncate(MAX_RECENT);
-        if let Some(f) = recent_file() {
-            let _ = std::fs::create_dir_all(f.parent().unwrap());
-            let text: Vec<String> = r.iter().map(|x| x.display().to_string()).collect();
-            let _ = std::fs::write(f, text.join("\n"));
-        }
+    }
+    save_recent(a);
+}
+
+/// Убрать файл из недавних.
+fn forget_recent(a: &App, p: &Path) {
+    a.recent.borrow_mut().retain(|x| x != p);
+    save_recent(a);
+}
+
+fn save_recent(a: &App) {
+    if let Some(f) = recent_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let text: Vec<String> = a.recent.borrow().iter().map(|x| x.display().to_string()).collect();
+        let _ = std::fs::write(f, text.join("\n"));
     }
     unsafe { rebuild_recent_menu(a) };
+    tabs::fill_start(a);
 }
 
 // ---------- раскладка ----------
@@ -1194,7 +1260,7 @@ unsafe fn layout(a: &App) {
 
         let pad = a.s(4);
         let row = a.s(26);
-        let top = row + pad * 2;
+        let mut top = row + pad * 2;
         // строка поиска
         let mut x = pad;
         let fixed = a.s(80) * 3 + a.s(110) + a.s(80) * 2 + pad * 6;
@@ -1222,10 +1288,23 @@ unsafe fn layout(a: &App) {
         } else {
             ShowWindow(a.results.get(), SW_HIDE);
         }
+        if tabs::bar_visible(a) {
+            let th = tabs::bar_height(a);
+            MoveWindow(a.tabbar.get(), 0, top, w, th, 1);
+            ShowWindow(a.tabbar.get(), SW_SHOW);
+            top += th;
+        } else {
+            ShowWindow(a.tabbar.get(), SW_HIDE);
+        }
         let sx = a.split_x.get().clamp(a.s(100), (w - a.s(100)).max(a.s(100)));
         a.split_x.set(sx);
         MoveWindow(a.tree.get(), 0, top, sx, main_bottom - top, 1);
         MoveWindow(a.value.get(), sx + SPLITTER, top, w - sx - SPLITTER, main_bottom - top, 1);
+        MoveWindow(a.start.get(), 0, top, w, main_bottom - top, 1);
+        let start = tabs::start_visible(a);
+        ShowWindow(a.start.get(), if start { SW_SHOW } else { SW_HIDE });
+        ShowWindow(a.tree.get(), if start { SW_HIDE } else { SW_SHOW });
+        ShowWindow(a.value.get(), if start { SW_HIDE } else { SW_SHOW });
     }
 }
 
@@ -1349,6 +1428,60 @@ fn refresh_status(a: &App) {
     }
 }
 
+/// Показать открытый документ в дереве. `fresh` — только что открыт (а не возврат на вкладку).
+fn show_doc(a: &Rc<App>, path: &Path, doc: Arc<Document>, after: AfterOpen, quiet: bool, fresh: bool) {
+    *a.doc.borrow_mut() = Some(doc.clone());
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    unsafe { set_text(a.hwnd.get(), &format!("{name} — JView {}", jview_core::version())) };
+    if fresh {
+        remember_recent(a, path);
+        a.history.borrow_mut().clear();
+    }
+    let removed = a.bookmarks.borrow_mut().validate(&path.display().to_string(), doc.file_size, &doc.view());
+    if removed > 0 {
+        save_bookmarks(&a.bookmarks.borrow());
+    }
+    unsafe { rebuild_marks_menu(a) };
+    let v = doc.view();
+    let top = outline::top_level(&v);
+    let main = outline::main_root(&v, &top);
+    unsafe {
+        insert_nodes(a, TVI_ROOT, top);
+        if let Some(m) = main {
+            let first = nth_child(a, TVI_ROOT, m).unwrap_or(0);
+            if first != 0 {
+                send(a.tree.get(), TVM_EXPAND, TVE_EXPAND as usize, first);
+                send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, first);
+                record_selection(a);
+            }
+        }
+        SetFocus(a.tree.get());
+        match after {
+            AfterOpen::Restore(off) if off < doc.data().len() as u64 => reveal(a, off),
+            AfterOpen::End => reveal_end(a),
+            _ => {}
+        }
+    }
+    file_status(a, &doc);
+    unsafe { update_search_cue(a) };
+    let shown = path.display();
+    if doc.file_size == 0 || doc.index.root.child_count == 0 {
+        a.set_status(0, &tr!("Файл порожній — у ньому немає даних", "Файл пустой — в нём нет данных", "The file is empty — it contains no data"));
+        if !quiet {
+            message(
+                a,
+                &tr!("Файл порожній — у ньому немає даних:\n{shown}", "Файл пустой — в нём нет данных:\n{shown}", "The file is empty — it contains no data:\n{shown}"),
+                MB_ICONINFORMATION,
+            );
+        }
+    } else if let Some(e) = &doc.index.error {
+        let (off, msg) = (e.offset, &e.message);
+        a.set_status(0, &tr!("Помилка в позиції {off}: {msg} (показано до неї)", "Ошибка в позиции {off}: {msg} (показано до неё)", "Error at offset {off}: {msg} (shown up to it)"));
+    }
+    unsafe { layout(a) };
+    tabs::redraw(a);
+}
+
 fn on_open_done(a: &Rc<App>) {
     a.opening.set(false);
     let after = a.after_open.replace(AfterOpen::Nothing);
@@ -1364,55 +1497,7 @@ fn on_open_done(a: &Rc<App>) {
         (j.path.clone(), j.result.take())
     };
     match res {
-        Some(Ok(doc)) => {
-            let doc = Arc::new(doc);
-            *a.doc.borrow_mut() = Some(doc.clone());
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            unsafe { set_text(a.hwnd.get(), &format!("{name} — JView {}", jview_core::version())) };
-            remember_recent(a, &path);
-            a.history.borrow_mut().clear();
-            let removed = a.bookmarks.borrow_mut().validate(&path.display().to_string(), doc.file_size, &doc.view());
-            if removed > 0 {
-                save_bookmarks(&a.bookmarks.borrow());
-            }
-            unsafe { rebuild_marks_menu(a) };
-            let v = doc.view();
-            let top = outline::top_level(&v);
-            let main = outline::main_root(&v, &top);
-            unsafe {
-                insert_nodes(a, TVI_ROOT, top);
-                if let Some(m) = main {
-                    let first = nth_child(a, TVI_ROOT, m).unwrap_or(0);
-                    if first != 0 {
-                        send(a.tree.get(), TVM_EXPAND, TVE_EXPAND as usize, first);
-                        send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, first);
-                        record_selection(a);
-                    }
-                }
-                SetFocus(a.tree.get());
-                match after {
-                    AfterOpen::Restore(off) if off < doc.data().len() as u64 => reveal(a, off),
-                    AfterOpen::End => reveal_end(a),
-                    _ => {}
-                }
-            }
-            file_status(a, &doc);
-            unsafe { update_search_cue(a) };
-            let shown = path.display();
-            if doc.file_size == 0 || doc.index.root.child_count == 0 {
-                a.set_status(0, &tr!("Файл порожній — у ньому немає даних", "Файл пустой — в нём нет данных", "The file is empty — it contains no data"));
-                if !quiet {
-                    message(
-                        a,
-                        &tr!("Файл порожній — у ньому немає даних:\n{shown}", "Файл пустой — в нём нет данных:\n{shown}", "The file is empty — it contains no data:\n{shown}"),
-                        MB_ICONINFORMATION,
-                    );
-                }
-            } else if let Some(e) = &doc.index.error {
-                let (off, msg) = (e.offset, &e.message);
-                a.set_status(0, &tr!("Помилка в позиції {off}: {msg} (показано до неї)", "Ошибка в позиции {off}: {msg} (показано до неё)", "Error at offset {off}: {msg} (shown up to it)"));
-            }
-        }
+        Some(Ok(doc)) => show_doc(a, &path, Arc::new(doc), after, quiet, true),
         Some(Err(OpenError::ChooseEntry(list))) => {
             // в ZIP несколько файлов — спросить, какой открыть
             a.set_status(0, &tr!("Виберіть файл в архіві", "Выберите файл в архиве", "Choose a file in the archive"));
@@ -1436,6 +1521,9 @@ fn on_open_done(a: &Rc<App>) {
         }
         None => {}
     }
+    unsafe { layout(a) };
+    tabs::redraw(a);
+    tabs::open_pending(a);
 }
 
 /// Меню со списком файлов архива; None — отказались.
@@ -2654,10 +2742,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_DROPFILES => {
                 let hdrop = wp as HDROP;
                 let mut buf = vec![0u16; 32768];
-                if DragQueryFileW(hdrop, 0, buf.as_mut_ptr(), buf.len() as u32) > 0 {
-                    open_path(&a, PathBuf::from(from_wide(&buf)));
+                let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+                let mut files = Vec::new();
+                for i in 0..count {
+                    if DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32) > 0 {
+                        files.push(PathBuf::from(from_wide(&buf)));
+                    }
                 }
                 DragFinish(hdrop);
+                // каждый файл — в своей вкладке
+                for f in files {
+                    tabs::open_in_tab(&a, f);
+                }
                 0
             }
             WM_COMMAND => {
@@ -2666,9 +2762,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match id {
                     CMD_OPEN => {
                         if let Some(p) = choose_file(&a) {
-                            open_path(&a, p);
+                            tabs::open_in_tab(&a, p);
                         }
                     }
+                    CMD_TAB_NEW => tabs::new_tab(&a),
+                    CMD_TAB_CLOSE => tabs::close_current(&a),
+                    CMD_TAB_NEXT => tabs::step(&a, 1),
+                    CMD_TAB_PREV => tabs::step(&a, -1),
                     CMD_REOPEN => reload(&a, false),
                     CMD_WATCH => {
                         a.watch.set(!a.watch.get());
@@ -2792,7 +2892,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     _ if (CMD_RECENT_BASE..CMD_RECENT_BASE + MAX_RECENT as u16).contains(&id) => {
                         let p = a.recent.borrow().get((id - CMD_RECENT_BASE) as usize).cloned();
                         if let Some(p) = p {
-                            open_path(&a, p);
+                            tabs::open_in_tab(&a, p);
                         }
                     }
                     x if x == ID_FIND as u16 && notify == BN_CLICKED => start_search(&a),
@@ -2818,6 +2918,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             return 1;
                         }
                         _ => {}
+                    }
+                } else if hdr.hwndFrom == a.start.get() {
+                    if hdr.code == LVN_ITEMACTIVATE {
+                        let ia = &*(lp as *const NMITEMACTIVATE);
+                        tabs::start_activate(&a, ia.iItem);
                     }
                 } else if hdr.hwndFrom == a.results.get() {
                     match hdr.code {

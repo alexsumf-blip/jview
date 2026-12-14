@@ -137,4 +137,9 @@
     <string name="menu_validate">Validate against schema…</string>
     <string name="validate_running">Validating… %1$d%%</string>
     <string name="validate_other">Another schema…</string>
+    <string name="menu_new_tab">New tab</string>
+    <string name="menu_close_tab">Close tab</string>
+    <string name="new_tab">New tab</string>
+    <string name="remove_from_recent">Remove from the list</string>
+    <string name="tab_busy">Please wait: opening, saving, searching or counting is in progress</string>
 </resources>
