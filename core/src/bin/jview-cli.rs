@@ -5,6 +5,7 @@
 //!   jview-cli gen FILE МЕГАБАЙТ [records|tiny|ndjson]
 
 use jview_core::*;
+use jview_core::tr;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
@@ -22,25 +23,27 @@ fn open(path: &str, enc: Option<String>) -> Document {
     let mut last = Phase::Detecting;
     let doc = Document::open(Path::new(path), &OpenOptions { encoding: enc, temp_dir: None }, &mut |p, d, tot| {
         if p != last {
-            eprintln!("  {:?} закончено за {:.2} с", last, t.elapsed().as_secs_f64());
+            let secs = t.elapsed().as_secs_f64();
+            eprintln!("{}", tr!("  {last:?} завершено за {secs:.2} с", "  {last:?} закончено за {secs:.2} с", "  {last:?} done in {secs:.2} s"));
             last = p;
         }
         let _ = (d, tot);
         true
     })
     .unwrap_or_else(|e| {
-        eprintln!("ошибка: {e}");
+        eprintln!("{}", tr!("помилка: {e}", "ошибка: {e}", "error: {e}"));
         std::process::exit(1)
     });
     let secs = t.elapsed().as_secs_f64();
+    let (mbps, enc, src) = (doc.file_size as f64 / 1048576.0 / secs.max(1e-9), doc.encoding.encoding.name(), doc.encoding.source);
+    let (idx_mb, mem) = (doc.index.memory_bytes() as f64 / 1048576.0, rss_anon_mb());
     eprintln!(
-        "открыт за {:.2} с ({:.0} МБ/с), кодировка {} ({:?}), индекс {:.1} МБ, память процесса {:.1} МБ",
-        secs,
-        doc.file_size as f64 / 1048576.0 / secs.max(1e-9),
-        doc.encoding.encoding.name(),
-        doc.encoding.source,
-        doc.index.memory_bytes() as f64 / 1048576.0,
-        rss_anon_mb()
+        "{}",
+        tr!(
+            "відкрито за {secs:.2} с ({mbps:.0} МБ/с), кодування {enc} ({src:?}), індекс {idx_mb:.1} МБ, пам'ять процесу {mem:.1} МБ",
+            "открыт за {secs:.2} с ({mbps:.0} МБ/с), кодировка {enc} ({src:?}), индекс {idx_mb:.1} МБ, память процесса {mem:.1} МБ",
+            "opened in {secs:.2} s ({mbps:.0} MB/s), encoding {enc} ({src:?}), index {idx_mb:.1} MB, process memory {mem:.1} MB"
+        )
     );
     doc
 }
@@ -53,18 +56,22 @@ fn print_children(v: &View, c: &ContainerInfo, from: u64, n: usize) {
 }
 
 fn main() {
+    jview_core::i18n::set_lang(jview_core::i18n::detect_from_env());
     let a: Vec<String> = std::env::args().collect();
     let enc = a.iter().position(|s| s == "--enc").map(|i| a[i + 1].clone());
     match a.get(1).map(|s| s.as_str()) {
         Some("info") => {
             let doc = open(&a[2], enc);
             let ix = &doc.index;
-            println!("размер: {:.1} МБ", doc.file_size as f64 / 1048576.0);
-            println!("значений верхнего уровня: {}", ix.root.child_count);
-            println!("больших контейнеров: {}, контрольных точек: {}", ix.containers.len(), ix.checkpoints.len());
-            println!("макс. глубина: {}", ix.max_depth);
+            let (mb, roots, big, cps, depth) =
+                (doc.file_size as f64 / 1048576.0, ix.root.child_count, ix.containers.len(), ix.checkpoints.len(), ix.max_depth);
+            println!("{}", tr!("розмір: {mb:.1} МБ", "размер: {mb:.1} МБ", "size: {mb:.1} MB"));
+            println!("{}", tr!("значень верхнього рівня: {roots}", "значений верхнего уровня: {roots}", "top-level values: {roots}"));
+            println!("{}", tr!("великих контейнерів: {big}, контрольних точок: {cps}", "больших контейнеров: {big}, контрольных точек: {cps}", "big containers: {big}, checkpoints: {cps}"));
+            println!("{}", tr!("макс. глибина: {depth}", "макс. глубина: {depth}", "max depth: {depth}"));
             if let Some(e) = &ix.error {
-                println!("ОШИБКА в позиции {}: {}", e.offset, e.message);
+                let (off, msg) = (e.offset, &e.message);
+                println!("{}", tr!("ПОМИЛКА в позиції {off}: {msg}", "ОШИБКА в позиции {off}: {msg}", "ERROR at offset {off}: {msg}"));
             }
         }
         Some("ls") => {
@@ -76,22 +83,29 @@ fn main() {
                 for step in p.split('/') {
                     let i: u64 = step.parse().unwrap();
                     let t = Instant::now();
-                    let ch = v.children(&cur, i, 1).pop().expect("нет такого ребёнка");
+                    let ch = v.children(&cur, i, 1).pop().unwrap_or_else(|| {
+                        eprintln!("{}", tr!("немає такого елемента: {i}", "нет такого элемента: {i}", "no such child: {i}"));
+                        std::process::exit(1)
+                    });
                     if !matches!(ch.kind, ValueKind::Object | ValueKind::Array) {
-                        println!("значение: {}", v.preview(&ch, 2000));
+                        let pv = v.preview(&ch, 2000);
+                        println!("{}", tr!("значення: {pv}", "значение: {pv}", "value: {pv}"));
                         return;
                     }
                     cur = v.container(ch.value.start);
-                    eprintln!("  шаг [{i}] за {:.3} мс", t.elapsed().as_secs_f64() * 1000.0);
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    eprintln!("{}", tr!("  крок [{i}] за {ms:.3} мс", "  шаг [{i}] за {ms:.3} мс", "  step [{i}] in {ms:.3} ms"));
                     path.push(ch);
                 }
             }
-            println!("{} — детей: {}", v.path_string(&path), cur.child_count);
+            let (ps, cc) = (v.path_string(&path), cur.child_count);
+            println!("{}", tr!("{ps} — дітей: {cc}", "{ps} — детей: {cc}", "{ps} — children: {cc}"));
             let from = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
             let n = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(20);
             let t = Instant::now();
             print_children(&v, &cur, from, n);
-            eprintln!("  список за {:.3} мс", t.elapsed().as_secs_f64() * 1000.0);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("{}", tr!("  список за {ms:.3} мс", "  список за {ms:.3} мс", "  listed in {ms:.3} ms"));
         }
         Some("find") => {
             let doc = open(&a[2], enc);
@@ -112,17 +126,13 @@ fn main() {
             let t = Instant::now();
             let mut hits = vec![];
             let end = search::search(&v, &o, 0, &mut |_, _| true, &mut |h| hits.push(h)).unwrap_or_else(|e| {
-                eprintln!("ошибка запроса: {e}");
+                eprintln!("{}", tr!("помилка запиту: {e}", "ошибка запроса: {e}", "query error: {e}"));
                 std::process::exit(1)
             });
             let secs = t.elapsed().as_secs_f64();
-            println!(
-                "найдено {} за {:.2} с ({:.0} МБ/с), {:?}",
-                hits.len(),
-                secs,
-                doc.data().len() as f64 / 1048576.0 / secs.max(1e-9) * if end == SearchEnd::Finished { 1.0 } else { f64::NAN },
-                end
-            );
+            let n = hits.len();
+            let speed = doc.data().len() as f64 / 1048576.0 / secs.max(1e-9) * if end == SearchEnd::Finished { 1.0 } else { f64::NAN };
+            println!("{}", tr!("знайдено {n} за {secs:.2} с ({speed:.0} МБ/с), {end:?}", "найдено {n} за {secs:.2} с ({speed:.0} МБ/с), {end:?}", "found {n} in {secs:.2} s ({speed:.0} MB/s), {end:?}"));
             let t = Instant::now();
             for h in hits.iter().take(10) {
                 let loc = h.location.clone().unwrap_or_else(|| v.locate(h.offset));
@@ -132,14 +142,23 @@ fn main() {
                 };
                 println!("  @{} {:?} {} = {}", h.offset, loc.place, v.path_string(&loc.path), what);
             }
-            eprintln!("  пути для 10 совпадений за {:.3} мс", t.elapsed().as_secs_f64() * 1000.0);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("{}", tr!("  шляхи для 10 збігів за {ms:.3} мс", "  пути для 10 совпадений за {ms:.3} мс", "  paths for 10 hits in {ms:.3} ms"));
         }
         Some("gen") => generate(&a[2], a[3].parse().unwrap(), a.get(4).map(|s| s.as_str()).unwrap_or("records")),
         Some("--version") | Some("-V") | Some("version") => println!("jview-cli {}", jview_core::version()),
-        _ => eprintln!(
-            "jview-cli {} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке",
-            jview_core::version()
-        ),
+        _ => {
+            let ver = jview_core::version();
+            eprintln!(
+                "{}",
+                tr!(
+                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
+                )
+            );
+        }
+
     }
 }
 
@@ -199,5 +218,6 @@ fn generate(path: &str, mb: u64, kind: &str) {
         }
     }
     w.flush().unwrap();
-    println!("записано {} элементов, {:.1} МБ", i, written as f64 / 1048576.0);
+    let mb = written as f64 / 1048576.0;
+    println!("{}", tr!("записано {i} елементів, {mb:.1} МБ", "записано {i} элементов, {mb:.1} МБ", "wrote {i} items, {mb:.1} MB"));
 }

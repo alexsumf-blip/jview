@@ -2,6 +2,7 @@
 
 pub mod encoding;
 pub mod format;
+pub mod i18n;
 pub mod index;
 pub mod node;
 pub mod outline;
@@ -63,11 +64,15 @@ pub enum OpenError {
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            OpenError::Io(e) => write!(f, "ошибка чтения файла: {e}"),
-            OpenError::UnknownEncoding(s) => write!(f, "неизвестная кодировка: {s}"),
-            OpenError::XmlNotYetSupported => write!(f, "XML пока не поддерживается"),
-            OpenError::NotAFile => write!(f, "это поток данных, а не файл — сначала сохраните его в файл"),
-            OpenError::Cancelled => write!(f, "отменено"),
+            OpenError::Io(e) => f.write_str(&crate::tr!("помилка читання файлу: {e}", "ошибка чтения файла: {e}", "file read error: {e}")),
+            OpenError::UnknownEncoding(s) => f.write_str(&crate::tr!("невідоме кодування: {s}", "неизвестная кодировка: {s}", "unknown encoding: {s}")),
+            OpenError::XmlNotYetSupported => f.write_str(&crate::tr!("XML поки не підтримується", "XML пока не поддерживается", "XML is not supported yet")),
+            OpenError::NotAFile => f.write_str(&crate::tr!(
+                "це потік даних, а не файл — спочатку збережіть його у файл",
+                "это поток данных, а не файл — сначала сохраните его в файл",
+                "this is a data stream, not a file — save it to a file first"
+            )),
+            OpenError::Cancelled => f.write_str(&crate::tr!("скасовано", "отменено", "cancelled")),
         }
     }
 }

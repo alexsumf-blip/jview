@@ -236,6 +236,13 @@ pub extern "system" fn Java_com_jview_app_Native_info<'l>(mut env: JNIEnv<'l>, _
     ret_str(&mut env, &out)
 }
 
+/// Язык сообщений ядра: "uk", "ru", "en" (иначе — английский).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_setLanguage<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, code: JString<'l>) {
+    let code = jstr(&mut env, &code).unwrap_or_default();
+    jview_core::i18n::set_lang(jview_core::i18n::Lang::from_system(&code));
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_jview_app_Native_version<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jstring {
     ret_str(&mut env, jview_core::version())

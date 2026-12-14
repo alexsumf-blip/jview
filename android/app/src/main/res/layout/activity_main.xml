@@ -34,7 +34,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:hint="Что искать"
+                android:hint="@string/search_hint"
                 android:imeOptions="actionSearch"
                 android:inputType="text"
                 android:singleLine="true" />
@@ -44,7 +44,7 @@
                 style="?android:attr/borderlessButtonStyle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Найти" />
+                android:text="@string/find" />
         </LinearLayout>
 
         <LinearLayout
@@ -57,19 +57,19 @@
                 android:id="@+id/chk_case"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Аа" />
+                android:text="@string/case_aa" />
 
             <CheckBox
                 android:id="@+id/chk_word"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Слово" />
+                android:text="@string/word" />
 
             <CheckBox
                 android:id="@+id/chk_regex"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Regex" />
+                android:text="@string/regex" />
 
             <Spinner
                 android:id="@+id/scope"
@@ -118,14 +118,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="24dp"
-                android:text="Открыть файл" />
+                android:text="@string/open_file" />
 
             <TextView
                 android:id="@+id/recent_title"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="24dp"
-                android:text="Недавние файлы"
+                android:text="@string/recent_files"
                 android:textColor="@color/muted"
                 android:textSize="13sp" />
 
@@ -189,7 +189,7 @@
                 style="?android:attr/borderlessButtonStyle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Стоп" />
+                android:text="@string/stop" />
 
             <Button
                 android:id="@+id/btn_close_hits"

@@ -4,7 +4,7 @@
 //! до 1000 детей — напрямую; больше — диапазонами [0…999], [1000…1999]...,
 //! а для миллионов — вложенными диапазонами по 1000^k.
 
-use crate::{format, CKind, Child, ContainerInfo, ValueKind, View};
+use crate::{format, tr, CKind, Child, ContainerInfo, ValueKind, View};
 
 pub const GROUP: u64 = 1000;
 
@@ -130,13 +130,16 @@ pub fn reveal_positions(v: &View, off: u64) -> Vec<usize> {
 pub fn human_size(n: u64) -> String {
     let f = n as f64;
     if f >= 1073741824.0 {
-        format!("{:.2} ГБ", f / 1073741824.0)
+        let x = f / 1073741824.0;
+        tr!("{x:.2} ГБ", "{x:.2} ГБ", "{x:.2} GB")
     } else if f >= 1048576.0 {
-        format!("{:.1} МБ", f / 1048576.0)
+        let x = f / 1048576.0;
+        tr!("{x:.1} МБ", "{x:.1} МБ", "{x:.1} MB")
     } else if f >= 1024.0 {
-        format!("{:.1} КБ", f / 1024.0)
+        let x = f / 1024.0;
+        tr!("{x:.1} КБ", "{x:.1} КБ", "{x:.1} KB")
     } else {
-        format!("{n} Б")
+        tr!("{n} Б", "{n} Б", "{n} B")
     }
 }
 
@@ -144,11 +147,14 @@ pub fn human_size(n: u64) -> String {
 /// не больше `max_bytes` (примерно).
 pub fn value_text(v: &View, n: &Node, max_bytes: usize) -> String {
     match n {
-        Node::Group { from, to, .. } => format!("Элементы с {} по {} ({} шт.)", from, to - 1, to - from),
+        Node::Group { from, to, .. } => {
+            let (last, n) = (to - 1, to - from);
+            tr!("Елементи з {from} по {last} ({n} шт.)", "Элементы с {from} по {last} ({n} шт.)", "Items {from} to {last} ({n} total)")
+        }
         Node::Value { child, .. } => match child.kind {
             ValueKind::String => {
                 let (s, cut) = v.string_value(child.value, max_bytes);
-                if cut { format!("{s}\n…(обрезано)") } else { s }
+                if cut { s + &tr!("\n…(обрізано)", "\n…(обрезано)", "\n…(truncated)") } else { s }
             }
             ValueKind::Object | ValueKind::Array => {
                 let raw = v.raw(child.value);
@@ -156,10 +162,11 @@ pub fn value_text(v: &View, n: &Node, max_bytes: usize) -> String {
                 let cut = format::pretty(raw, "  ", max_bytes, &mut out);
                 let mut s = String::from_utf8_lossy(&out).into_owned();
                 if cut {
-                    s.push_str(&format!(
-                        "\n\n…(показано {} из {}; выберите вложенный узел)",
-                        human_size(out.len() as u64),
-                        human_size(raw.len() as u64)
+                    let (shown, total) = (human_size(out.len() as u64), human_size(raw.len() as u64));
+                    s.push_str(&tr!(
+                        "\n\n…(показано {shown} з {total}; виберіть вкладений вузол)",
+                        "\n\n…(показано {shown} из {total}; выберите вложенный узел)",
+                        "\n\n…(showing {shown} of {total}; select a nested node)"
                     ));
                 }
                 s
@@ -189,17 +196,26 @@ pub fn copy_text(v: &View, n: &Node, max_bytes: usize) -> Option<String> {
 /// Краткое описание: «объект, 8 полей, 1.2 КБ».
 pub fn describe(v: &View, n: &Node) -> String {
     match n {
-        Node::Group { from, to, .. } => format!("диапазон, {} эл.", to - from),
+        Node::Group { from, to, .. } => {
+            let n = to - from;
+            tr!("діапазон, {n} ел.", "диапазон, {n} эл.", "range, {n} items")
+        }
         Node::Value { child, .. } => {
             let size = human_size(child.value.len());
             match child.kind {
-                ValueKind::Object => format!("объект, {} полей, {size}", v.container(child.value.start).child_count),
-                ValueKind::Array => format!("массив, {} эл., {size}", v.container(child.value.start).child_count),
-                ValueKind::String => format!("строка, {size}"),
-                ValueKind::Number => "число".into(),
-                ValueKind::Bool => "логическое".into(),
+                ValueKind::Object => {
+                    let n = v.container(child.value.start).child_count;
+                    tr!("об'єкт, {n} полів, {size}", "объект, {n} полей, {size}", "object, {n} fields, {size}")
+                }
+                ValueKind::Array => {
+                    let n = v.container(child.value.start).child_count;
+                    tr!("масив, {n} ел., {size}", "массив, {n} эл., {size}", "array, {n} items, {size}")
+                }
+                ValueKind::String => tr!("рядок, {size}", "строка, {size}", "string, {size}"),
+                ValueKind::Number => tr!("число", "число", "number"),
+                ValueKind::Bool => tr!("логічне", "логическое", "boolean"),
                 ValueKind::Null => "null".into(),
-                ValueKind::Invalid => "ошибка".into(),
+                ValueKind::Invalid => tr!("помилка", "ошибка", "error"),
             }
         }
     }
@@ -294,6 +310,7 @@ mod reveal_tests {
             node = Some(n);
         }
         let n = node.unwrap();
+        crate::i18n::set_thread_lang(Some(crate::i18n::Lang::Ru));
         assert_eq!(node_path(&v, &n), "$.users[4321].name");
         assert_eq!(value_text(&v, &n, 100), "u4321");
         assert_eq!(describe(&v, &n), "строка, 7 Б");

@@ -22,6 +22,14 @@ adb shell "run-as $PKG mkdir -p files"
 adb shell "cat /data/local/tmp/sample.json | run-as $PKG sh -c 'cat > files/sample.json'"
 FILE=/data/data/$PKG/files/sample.json
 
+# настройки приложения: язык (ru для README), тема — как в системе
+set_prefs() {  # set_prefs ЯЗЫК ТЕМА
+  adb shell am force-stop $PKG
+  adb shell "run-as $PKG mkdir -p shared_prefs"
+  adb shell "echo '<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\" ?><map><string name=\"lang\">$1</string><string name=\"theme\">$2</string></map>' | run-as $PKG sh -c 'cat > shared_prefs/jview.xml'"
+}
+set_prefs ru auto
+
 # демо-режим строки состояния: всегда 12:00, полный заряд — чтобы картинки не менялись зря
 adb shell settings put global sysui_demo_allowed 1
 adb shell am broadcast -a com.android.systemui.demo -e command enter
@@ -74,6 +82,15 @@ expect_text "Поделиться текстом" "shared_key"
 adb shell am force-stop $PKG
 adb shell "am start -a android.intent.action.SEND -t application/json -n $PKG/.MainActivity --eu android.intent.extra.STREAM file://$FILE" > /dev/null
 expect_text "Поделиться файлом" "users"
+
+# Переключение языка: украинский интерфейс
+set_prefs uk auto
+adb shell am start -W -n $PKG/.MainActivity --es open_file $FILE --es search Odesa --ei scope 2 > /dev/null
+expect_text "Украинский интерфейс" "Знайдено"
+set_prefs en dark
+adb shell am start -W -n $PKG/.MainActivity --es open_file $FILE --es search Odesa --ei scope 2 > /dev/null
+expect_text "Английский интерфейс, тёмная тема" "Found"
+set_prefs ru auto
 
 # Маленький файл (две строки в дереве) — строки должны быть ВИДНЫ, а не под заголовком
 # (на Android 15 окно по умолчанию растягивается под верхнюю панель).

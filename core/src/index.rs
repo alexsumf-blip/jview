@@ -227,7 +227,7 @@ pub fn build(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<
                     begin_child(&mut stack[ti], i as u64, &mut cps);
                     match skip_string(data, i) {
                         Some(e) => i = e,
-                        None => fail!("незакрытая строка"),
+                        None => fail!(crate::tr!("незакритий рядок", "незакрытая строка", "unterminated string")),
                     }
                     stack[ti].state = St::ObjColon;
                 } else if c == b'}' {
@@ -235,7 +235,7 @@ pub fn build(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<
                     close_frame(f, i as u64 + 1, false, &mut cps, &mut out);
                     i += 1;
                 } else {
-                    fail!("ожидался ключ в кавычках или '}'");
+                    fail!(crate::tr!("очікувався ключ у лапках або '}}'", "ожидался ключ в кавычках или '}}'", "expected a quoted key or '}}'"));
                 }
             }
             St::ObjColon => {
@@ -243,7 +243,7 @@ pub fn build(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<
                     stack[ti].state = St::ObjValue;
                     i += 1;
                 } else {
-                    fail!("ожидалось ':'");
+                    fail!(crate::tr!("очікувалось ':'", "ожидалось ':'", "expected ':'"));
                 }
             }
             St::ObjAfter => {
@@ -255,7 +255,7 @@ pub fn build(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<
                     close_frame(f, i as u64 + 1, false, &mut cps, &mut out);
                     i += 1;
                 } else {
-                    fail!("ожидалось ',' или '}'");
+                    fail!(crate::tr!("очікувалось ',' або '}}'", "ожидалось ',' или '}}'", "expected ',' or '}}'"));
                 }
             }
             St::ArrAfter => {
@@ -267,7 +267,7 @@ pub fn build(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<
                     close_frame(f, i as u64 + 1, false, &mut cps, &mut out);
                     i += 1;
                 } else {
-                    fail!("ожидалось ',' или ']'");
+                    fail!(crate::tr!("очікувалось ',' або ']'", "ожидалось ',' или ']'", "expected ',' or ']'"));
                 }
             }
             St::ArrValue | St::ObjValue | St::DocValue => {
@@ -292,7 +292,7 @@ pub fn build(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<
                     }
                     b'"' => match skip_string(data, i) {
                         Some(e) => i = e,
-                        None => fail!("незакрытая строка"),
+                        None => fail!(crate::tr!("незакритий рядок", "незакрытая строка", "unterminated string")),
                     },
                     b't' | b'f' | b'n' => {
                         let lit: &[u8] = match c {
@@ -303,7 +303,7 @@ pub fn build(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<
                         if data[i..].starts_with(lit) {
                             i += lit.len();
                         } else {
-                            fail!("неизвестное слово (ожидалось true/false/null)");
+                            fail!(crate::tr!("невідоме слово (очікувалось true/false/null)", "неизвестное слово (ожидалось true/false/null)", "unknown word (expected true/false/null)"));
                         }
                     }
                     b'-' | b'0'..=b'9' => {
@@ -312,14 +312,17 @@ pub fn build(data: &[u8], progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<
                             i += 1;
                         }
                     }
-                    _ => fail!(format!("неожиданный символ '{}'", c as char)),
+                    _ => {
+                        let ch = c as char;
+                        fail!(crate::tr!("неочікуваний символ '{ch}'", "неожиданный символ '{ch}'", "unexpected character '{ch}'"))
+                    }
                 }
             }
         }
     }
 
     if error.is_none() && stack.len() > 1 {
-        error = Some(ParseError { offset: n as u64, message: "неожиданный конец файла (не закрыты скобки)".into() });
+        error = Some(ParseError { offset: n as u64, message: crate::tr!("неочікуваний кінець файлу (не закриті дужки)", "неожиданный конец файла (не закрыты скобки)", "unexpected end of file (unclosed brackets)") });
     }
     let limit = error.as_ref().map(|e| e.offset).unwrap_or(total);
     while stack.len() > 1 {

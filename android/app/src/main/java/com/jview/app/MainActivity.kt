@@ -80,9 +80,18 @@ class MainActivity : Activity() {
 
     // ---------------- жизненный цикл ----------------
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(Settings.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         current = this
+        try {
+            Native.setLanguage(Settings.effectiveLang(this))
+        } catch (_: Throwable) {
+            // ядро не загрузилось — ошибку покажем при открытии файла
+        }
         setContentView(R.layout.activity_main)
 
         progress = findViewById(R.id.progress)
@@ -114,7 +123,7 @@ class MainActivity : Activity() {
         hits.adapter = hitsAdapter
         hits.setOnItemClickListener { _, _, pos, _ -> openHit(pos) }
 
-        scope.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, arrayOf("Везде", "Ключи", "Значения"))
+        scope.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, arrayOf(getString(R.string.scope_all), getString(R.string.scope_keys), getString(R.string.scope_values)))
 
         findViewById<Button>(R.id.btn_open).setOnClickListener { pickFile() }
         findViewById<Button>(R.id.btn_find).setOnClickListener { startSearch() }
@@ -154,23 +163,23 @@ class MainActivity : Activity() {
         if (i == null) return
         if (i.action == Intent.ACTION_VIEW || i.action == Intent.ACTION_SEND) {
             S.diag.setLength(0)
-            S.diag("Запрос: ${i.action?.substringAfterLast('.')}, тип: ${i.type}, флаги: 0x${Integer.toHexString(i.flags)}")
+            S.diag("Intent: ${i.action?.substringAfterLast('.')}, type: ${i.type}, flags: 0x${Integer.toHexString(i.flags)}")
             S.diag("data: ${describeUri(i.data)}")
             @Suppress("DEPRECATION")
             val st: Uri? = i.getParcelableExtra(Intent.EXTRA_STREAM)
             if (st != null) S.diag("stream: ${describeUri(st)}")
-            i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { S.diag("text: ${it.length} симв.") }
+            i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { S.diag("text: ${it.length} chars") }
         }
         if (handleDebugExtras(i)) return
         when (i.action) {
-            Intent.ACTION_VIEW -> i.data?.let { openUri(it) } ?: toast("Приложение не передало файл")
+            Intent.ACTION_VIEW -> i.data?.let { openUri(it) } ?: toast(getString(R.string.no_file_passed))
             Intent.ACTION_SEND -> {
                 val stream: Uri? = i.getParcelableExtra(Intent.EXTRA_STREAM)
                 val text = i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
                 when {
                     stream != null -> openUri(stream)
                     !text.isNullOrBlank() -> openText(text, i.getStringExtra(Intent.EXTRA_SUBJECT))
-                    else -> toast("Приложение не передало ни файла, ни текста")
+                    else -> toast(getString(R.string.nothing_shared))
                 }
             }
         }
@@ -223,9 +232,11 @@ class MainActivity : Activity() {
             R.id.action_open -> pickFile()
             R.id.action_recent -> showRecentDialog()
             R.id.action_encoding -> chooseEncoding()
-            R.id.action_copy_path -> S.selected?.let { copy(Native.path(S.handle, it.node), "Путь скопирован") }
+            R.id.action_copy_path -> S.selected?.let { copy(Native.path(S.handle, it.node), getString(R.string.path_copied)) }
             R.id.action_collapse -> collapseAll()
             R.id.action_goto_error -> gotoError()
+            R.id.action_language -> chooseLanguage()
+            R.id.action_theme -> chooseTheme()
             R.id.action_about -> about()
             else -> return super.onOptionsItemSelected(item)
         }
@@ -243,7 +254,7 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             startActivityForResult(i, REQ_OPEN)
         } catch (e: Exception) {
-            toast("Не найден выбор файлов: ${e.message}")
+            toast(getString(R.string.no_file_picker, e.message ?: ""))
         }
     }
 
@@ -271,25 +282,25 @@ class MainActivity : Activity() {
             }
         } catch (_: Exception) {
         }
-        return uri.lastPathSegment ?: "файл"
+        return uri.lastPathSegment ?: getString(R.string.file_default_name)
     }
 
     private fun openUri(uri: Uri, encoding: String? = S.encoding) {
         if (S.busy) {
-            toast("Подождите, идёт открытие")
+            toast(getString(R.string.wait_opening))
             return
         }
         val name = S.pendingTextName?.also { S.pendingTextName = null } ?: displayName(uri)
         val pfd = try {
             contentResolver.openFileDescriptor(uri, "r")
         } catch (e: Exception) {
-            toast("Не удалось открыть: ${e.message}")
+            toast(getString(R.string.cannot_open_msg, e.message ?: ""))
             removeRecent(uri)
             null
         } ?: return
         // statSize < 0 — это поток (так часто отдают файлы мессенджеры и почта)
         val isStream = pfd.statSize < 0
-        S.diag("Открытие: $name, размер по дескриптору: ${pfd.statSize}${if (pfd.statSize < 0) " (поток)" else ""}")
+        S.diag("Open: $name, descriptor size: ${pfd.statSize}${if (pfd.statSize < 0) " (stream)" else ""}")
         // временные копии (поток, текст) в «Недавние» не попадают
         val remember = !isStream && !(uri.scheme == "file" && (uri.path ?: "").startsWith(cacheDir.absolutePath))
 
@@ -298,21 +309,21 @@ class MainActivity : Activity() {
         S.uri = uri
         S.name = name
         title = name
-        status.text = "Открытие $name…"
+        status.text = getString(R.string.opening, name)
         showProgress(0)
         refreshAll()
         val temp = cacheDir.absolutePath
         S.exec.execute {
             try {
                 val fd = if (isStream) copyToCache(pfd) else pfd.detachFd()
-                S.diag("Дескриптор передан ядру: $fd")
+                S.diag("Descriptor passed to core: $fd")
                 val h = Native.open(fd, name, temp, encoding, Progress { ph, d, t ->
                     ui.post { current?.onOpenProgress(ph, d, t) }
                     true
                 })
                 ui.post { onOpened(h, if (remember) uri else null, name) }
             } catch (e: Throwable) {
-                S.diag("Ошибка: $e")
+                S.diag("Error: $e")
                 ui.post {
                     S.busy = false
                     current?.onOpenFailed(name, e.message ?: e.toString())
@@ -344,7 +355,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        S.diag("Скопировано из потока: ${tmp.length()} байт")
+        S.diag("Copied from stream: ${tmp.length()} bytes")
         return ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).detachFd()
     }
 
@@ -353,20 +364,20 @@ class MainActivity : Activity() {
         val dir = java.io.File(cacheDir, "incoming").apply { mkdirs() }
         val f = java.io.File(dir, "text-${System.currentTimeMillis()}.json")
         f.writeText(text)
-        S.pendingTextName = subject?.takeIf { it.isNotBlank() } ?: "Текст из «Поделиться»"
+        S.pendingTextName = subject?.takeIf { it.isNotBlank() } ?: getString(R.string.shared_text_name)
         openUri(Uri.fromFile(f))
     }
 
     private fun onOpenProgress(phase: Int, done: Long, total: Long) {
         if (phase == 4) {
             progress.visibility = View.VISIBLE
-            status.text = "Получение файла… ${humanSize(done)}"
+            status.text = getString(R.string.receiving_file, humanSize(done))
             return
         }
         val what = when (phase) {
-            0 -> "Проверка кодировки"
-            1 -> "Перекодирование"
-            else -> "Индексация"
+            0 -> getString(R.string.phase_detect)
+            1 -> getString(R.string.phase_decode)
+            else -> getString(R.string.phase_index)
         }
         val pm = if (total > 0) (done * 1000 / total).toInt() else 0
         showProgress(pm)
@@ -375,8 +386,8 @@ class MainActivity : Activity() {
 
     private fun onOpenFailed(name: String, msg: String) {
         hideProgress()
-        status.text = "Не удалось открыть $name"
-        AlertDialog.Builder(this).setTitle("Не удалось открыть").setMessage("$name\n\n$msg").setPositiveButton("OK", null).show()
+        status.text = getString(R.string.cannot_open_status, name)
+        AlertDialog.Builder(this).setTitle(R.string.cannot_open_title).setMessage("$name\n\n$msg").setPositiveButton(R.string.ok, null).show()
         refreshAll()
     }
 
@@ -391,8 +402,8 @@ class MainActivity : Activity() {
         S.errorOffset = info.optLong("errorOffset", -1)
         S.clearTree()
         S.roots.addAll(S.parseItems(Native.top(h), 0))
-        S.diag("Ядро: размер ${S.size}, кодировка ${S.encodingName}, значений верхнего уровня ${S.roots.size}, ошибка: ${S.error ?: "нет"}")
-        S.diag("Экран: ${if (current == null) "НЕТ активного экрана" else "есть"}")
+        S.diag("Core: size ${S.size}, encoding ${S.encodingName}, top-level values ${S.roots.size}, error: ${S.error ?: "none"}")
+        S.diag("Screen: ${if (current == null) "NO active screen" else "present"}")
         S.visible.addAll(S.roots)
         if (uri != null) addRecent(uri, name)
         val a = current ?: return
@@ -403,10 +414,10 @@ class MainActivity : Activity() {
         if (S.visible.isNotEmpty()) a.select(0)
         if (S.roots.isEmpty()) {
             AlertDialog.Builder(a).setTitle(name)
-                .setMessage(if (S.size == 0L) "Файл пустой — в нём нет данных." else "В файле не найдено ни одного значения JSON.")
-                .setPositiveButton("OK", null).show()
+                .setMessage(if (S.size == 0L) R.string.file_empty else R.string.no_values)
+                .setPositiveButton(R.string.ok, null).show()
         }
-        S.error?.let { a.toast("Файл повреждён: $it. Показано до места ошибки.") }
+        S.error?.let { a.toast(a.getString(R.string.file_damaged, it)) }
         a.refreshAll()
         a.runPendingScenario()
     }
@@ -446,7 +457,7 @@ class MainActivity : Activity() {
     private fun updateStatus() {
         val sel = S.selected
         status.text = when {
-            S.handle == 0L -> if (S.busy) status.text else "Откройте JSON-файл"
+            S.handle == 0L -> if (S.busy) status.text else getString(R.string.open_json_hint)
             sel != null -> "${Native.path(S.handle, sel.node)} · ${Native.describe(S.handle, sel.node)}"
             else -> fileSummary()
         }
@@ -454,7 +465,7 @@ class MainActivity : Activity() {
 
     private fun fileSummary(): String {
         val sb = StringBuilder("${S.name} · ${humanSize(S.size)} · ${S.encodingName}")
-        if (S.multi) sb.append(" · ${S.roots.size} строк")
+        if (S.multi) sb.append(getString(R.string.lines_count, S.roots.size))
         return sb.toString()
     }
 
@@ -501,11 +512,11 @@ class MainActivity : Activity() {
 
     private fun gotoError() {
         if (S.errorOffset < 0) {
-            toast("В файле нет ошибок")
+            toast(getString(R.string.no_errors))
             return
         }
         reveal(maxOf(0, S.errorOffset - 1))
-        AlertDialog.Builder(this).setTitle("Ошибка в файле").setMessage("Позиция ${S.errorOffset}: ${S.error}").setPositiveButton("OK", null).show()
+        AlertDialog.Builder(this).setTitle(R.string.error_in_file).setMessage(getString(R.string.error_at, S.errorOffset, S.error ?: "")).setPositiveButton(R.string.ok, null).show()
     }
 
     // ---------------- значение ----------------
@@ -527,15 +538,15 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle(path)
             .setView(sv)
-            .setPositiveButton("Копировать") { _, _ -> copyValue(it) }
-            .setNeutralButton("Путь") { _, _ -> copy(path, "Путь скопирован") }
-            .setNegativeButton("Закрыть", null)
+            .setPositiveButton(R.string.copy) { _, _ -> copyValue(it) }
+            .setNeutralButton(R.string.path) { _, _ -> copy(path, getString(R.string.path_copied)) }
+            .setNegativeButton(R.string.close, null)
             .show()
     }
 
     private fun copyValue(it: Item) {
         val v = Native.copyValue(S.handle, it.node, COPY_MAX)
-        if (v == null) toast("Значение слишком большое для буфера обмена") else copy(v, "Значение скопировано")
+        if (v == null) toast(getString(R.string.value_too_big)) else copy(v, getString(R.string.value_copied))
     }
 
     private fun copy(text: String, msg: String) {
@@ -563,7 +574,7 @@ class MainActivity : Activity() {
 
     private fun startSearch() {
         if (S.handle == 0L) {
-            toast("Сначала откройте файл")
+            toast(getString(R.string.open_first))
             return
         }
         val pattern = searchEdit.text.toString()
@@ -583,7 +594,7 @@ class MainActivity : Activity() {
         S.hitCount = 0
         S.hitSelected = -1
         S.hitsVisible = true
-        S.hitsTitle = "Поиск…"
+        S.hitsTitle = getString(R.string.searching)
         hitsAdapter.clearCache()
         showProgress(0)
         refreshAll()
@@ -605,8 +616,8 @@ class MainActivity : Activity() {
     private fun onSearchProgress(h: Long, done: Long, total: Long) {
         if (h != S.handle) return
         S.hitCount = Native.hitCount(h)
-        val pct = if (total > 0) done * 100 / total else 0
-        S.hitsTitle = "Поиск… $pct% · найдено ${S.hitCount}"
+        val pct = if (total > 0) done * 100 / total else 0L
+        S.hitsTitle = getString(R.string.searching_progress, pct.toInt(), S.hitCount)
         showProgress(if (total > 0) (done * 1000 / total).toInt() else 0)
         refreshHits()
     }
@@ -618,13 +629,13 @@ class MainActivity : Activity() {
         if (h != S.handle) return
         S.hitCount = Native.hitCount(h)
         S.hitsTitle = when {
-            err != null -> "Ошибка запроса"
-            res == 1 -> "Найдено: первые ${S.hitCount}"
-            res == 2 -> "Остановлено, найдено ${S.hitCount}"
-            else -> "Найдено: ${S.hitCount}"
+            err != null -> getString(R.string.query_error)
+            res == 1 -> getString(R.string.found_first, S.hitCount)
+            res == 2 -> getString(R.string.stopped_found, S.hitCount)
+            else -> getString(R.string.found, S.hitCount)
         }
         if (err != null) {
-            AlertDialog.Builder(this).setTitle("Ошибка в запросе").setMessage(err).setPositiveButton("OK", null).show()
+            AlertDialog.Builder(this).setTitle(R.string.query_error_title).setMessage(err).setPositiveButton(R.string.ok, null).show()
         }
         refreshHits()
         if (S.hitCount > 0 && S.hitSelected < 0) openHit(0)
@@ -672,16 +683,16 @@ class MainActivity : Activity() {
     // ---------------- кодировка, недавние, о программе ----------------
 
     private fun chooseEncoding() {
-        val labels = listOf("Автоопределение") + Native.encodings().split("\n")
+        val labels = listOf(getString(R.string.auto_detect)) + Native.encodings().split("\n")
         val cur = S.encoding?.let { labels.indexOf(it) } ?: 0
         AlertDialog.Builder(this)
-            .setTitle("Кодировка")
+            .setTitle(R.string.encoding_title)
             .setSingleChoiceItems(labels.toTypedArray(), cur) { d, which ->
                 d.dismiss()
                 S.encoding = if (which == 0) null else labels[which]
                 S.uri?.let { openUri(it) }
             }
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
@@ -715,37 +726,64 @@ class MainActivity : Activity() {
     private fun showRecentDialog() {
         val list = loadRecent()
         if (list.isEmpty()) {
-            toast("Недавних файлов нет")
+            toast(getString(R.string.no_recent))
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("Недавние файлы")
+            .setTitle(R.string.recent_files)
             .setItems(list.map { it.second }.toTypedArray()) { _, i -> openUri(Uri.parse(list[i].first)) }
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
     private fun describeUri(u: Uri?): String {
-        if (u == null) return "нет"
+        if (u == null) return "none"
         val path = u.path ?: ""
         return "${u.scheme}://${u.authority ?: ""}/…${path.takeLast(40)}"
     }
 
+    private fun coreVersion(): String = try {
+        Native.version()
+    } catch (_: Throwable) {
+        "?"
+    }
+
     private fun about() {
+        var text = getString(R.string.about_text, appVersion(), coreVersion())
+        if (S.diag.isNotEmpty()) text += "\n\n" + getString(R.string.diag_title) + "\n" + S.diag
         AlertDialog.Builder(this)
             .setTitle("JView ${appVersion()}")
-            .setMessage(
-                "Просмотрщик огромных JSON-файлов.\n\n" +
-                    "• Нажатие на узел — раскрыть/свернуть, на значение — показать целиком.\n" +
-                    "• Долгое нажатие — значение, копирование, путь.\n" +
-                    "• Поиск: кнопка «Поиск» вверху.\n" +
-                    "• Файлы можно открывать из файлового менеджера («Открыть с помощью») и через «Поделиться».\n\n" +
-                    "Версия приложения: ${appVersion()}\nВерсия ядра: ${Native.version()}\n\n" +
-                    "https://github.com/alexsumf-blip/jview" +
-                    (if (S.diag.isNotEmpty()) "\n\nДиагностика последнего открытия:\n${S.diag}" else "")
-            )
-            .setPositiveButton("OK", null)
-            .setNeutralButton("Копировать") { _, _ -> copy("JView ${appVersion()}\n${S.diag}", "Скопировано") }
+            .setMessage(text)
+            .setPositiveButton(R.string.ok, null)
+            .setNeutralButton(R.string.copy) { _, _ -> copy("JView ${appVersion()}\n${S.diag}", getString(R.string.copied)) }
+            .show()
+    }
+
+    private fun chooseLanguage() {
+        val names = listOf(getString(R.string.lang_auto)) + Settings.LANG_NAMES
+        val cur = Settings.LANGS.indexOf(Settings.lang(this)) + 1
+        AlertDialog.Builder(this)
+            .setTitle(R.string.language_title)
+            .setSingleChoiceItems(names.toTypedArray(), cur) { d, which ->
+                d.dismiss()
+                Settings.setLang(this, if (which == 0) "" else Settings.LANGS[which - 1])
+                recreate()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun chooseTheme() {
+        val names = listOf(getString(R.string.theme_auto), getString(R.string.theme_light), getString(R.string.theme_dark))
+        val cur = Settings.THEMES.indexOf(Settings.theme(this)).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.theme_title)
+            .setSingleChoiceItems(names.toTypedArray(), cur) { d, which ->
+                d.dismiss()
+                Settings.setTheme(this, Settings.THEMES[which])
+                recreate()
+            }
+            .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
@@ -788,9 +826,9 @@ class MainActivity : Activity() {
 
     /** Версия из сведений о пакете (то же, что видно в настройках Android). */
     private fun appVersion(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: Native.version()
+        packageManager.getPackageInfo(packageName, 0).versionName ?: coreVersion()
     } catch (_: Exception) {
-        Native.version()
+        coreVersion()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
@@ -799,10 +837,10 @@ class MainActivity : Activity() {
     private fun colorOf(id: Int): Int = resources.getColor(id)
 
     private fun humanSize(n: Long): String = when {
-        n >= 1L shl 30 -> String.format("%.2f ГБ", n / 1073741824.0)
-        n >= 1L shl 20 -> String.format("%.1f МБ", n / 1048576.0)
-        n >= 1L shl 10 -> String.format("%.1f КБ", n / 1024.0)
-        else -> "$n Б"
+        n >= 1L shl 30 -> getString(R.string.size_gb, n / 1073741824.0)
+        n >= 1L shl 20 -> getString(R.string.size_mb, n / 1048576.0)
+        n >= 1L shl 10 -> getString(R.string.size_kb, n / 1024.0)
+        else -> getString(R.string.size_b, n)
     }
 
     // ---------------- адаптеры ----------------

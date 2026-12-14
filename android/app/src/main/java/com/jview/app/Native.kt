@@ -20,6 +20,9 @@ object Native {
     @JvmStatic external fun close(h: Long)
     @JvmStatic external fun info(h: Long): String
     @JvmStatic external fun encodings(): String
+    /** Язык сообщений ядра: "uk", "ru" или "en". */
+    @JvmStatic external fun setLanguage(code: String)
+
     /** Версия ядра (совпадает с версией релиза). */
     @JvmStatic external fun version(): String
 

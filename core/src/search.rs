@@ -92,7 +92,7 @@ fn char_pattern(ch: char, ci: bool) -> String {
 
 pub fn build_regex(o: &SearchOptions) -> Result<Regex, String> {
     if o.pattern.is_empty() {
-        return Err("пустой запрос".into());
+        return Err(crate::tr!("порожній запит", "пустой запрос", "empty query"));
     }
     let (mut pat, ci_flag) = if o.regex {
         (o.pattern.clone(), !o.case_sensitive)
