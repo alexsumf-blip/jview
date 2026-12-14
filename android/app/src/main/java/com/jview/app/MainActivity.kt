@@ -123,7 +123,11 @@ class MainActivity : Activity() {
         hits.adapter = hitsAdapter
         hits.setOnItemClickListener { _, _, pos, _ -> openHit(pos) }
 
-        scope.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, arrayOf(getString(R.string.scope_all), getString(R.string.scope_keys), getString(R.string.scope_values)))
+        scope.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, arrayOf(getString(R.string.scope_all), getString(R.string.scope_keys), getString(R.string.scope_values), getString(R.string.scope_query)))
+        scope.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) = updateSearchHint()
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
 
         findViewById<Button>(R.id.btn_open).setOnClickListener { pickFile() }
         findViewById<Button>(R.id.btn_find).setOnClickListener { startSearch() }
@@ -574,6 +578,15 @@ class MainActivity : Activity() {
         imm.hideSoftInputFromWindow(searchEdit.windowToken, 0)
     }
 
+    /** Подсказка в поле поиска: обычная или пример запроса JSONPath / XPath. */
+    private fun updateSearchHint() {
+        searchEdit.hint = when {
+            scope.selectedItemPosition != 3 -> getString(R.string.search_hint)
+            S.format == "XML" -> getString(R.string.hint_xpath)
+            else -> getString(R.string.hint_jsonpath)
+        }
+    }
+
     private fun startSearch() {
         if (S.handle == 0L) {
             toast(getString(R.string.open_first))
@@ -800,6 +813,7 @@ class MainActivity : Activity() {
         btnStop.visibility = if (S.searchRunning) View.VISIBLE else View.GONE
         hitsTitle.text = S.hitsTitle
         if (hasDoc) title = S.name else if (!S.busy) title = "JView"
+        updateSearchHint()
 
         val recent = loadRecent()
         recentList.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, recent.map { it.second })

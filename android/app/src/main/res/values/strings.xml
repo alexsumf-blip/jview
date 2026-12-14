@@ -75,4 +75,7 @@
     <string name="size_mb">%1$.1f MB</string>
     <string name="size_kb">%1$.1f KB</string>
     <string name="size_b">%1$d B</string>
+    <string name="scope_query">JSONPath / XPath query</string>
+    <string name="hint_jsonpath">$.users[?(@.age &gt; 30)].name</string>
+    <string name="hint_xpath">//book[@id=\'5\']/title</string>
 </resources>

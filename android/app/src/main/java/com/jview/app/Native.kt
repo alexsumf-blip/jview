@@ -37,7 +37,7 @@ object Native {
     @JvmStatic external fun key(h: Long, node: LongArray): String
     @JvmStatic external fun positions(h: Long, offset: Long): LongArray
 
-    /** flags: 1 — regex, 2 — регистр, 4 — слово. scope: 0 — везде, 1 — ключи, 2 — значения.
+    /** flags: 1 — regex, 2 — регистр, 4 — слово. scope: 0 — везде, 1 — ключи, 2 — значения, 3 — запрос JSONPath (JSON) / XPath (XML).
      *  Результат: 0 — готово, 1 — лимит, 2 — отменено. Ошибка запроса — RuntimeException. */
     @JvmStatic external fun search(h: Long, pattern: String, flags: Int, scope: Int, maxResults: Int, listener: Progress?): Int
     @JvmStatic external fun hitCount(h: Long): Int

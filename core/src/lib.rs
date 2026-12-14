@@ -6,6 +6,7 @@ pub mod i18n;
 pub mod index;
 pub mod node;
 pub mod outline;
+pub mod query;
 pub mod search;
 pub mod xml;
 
