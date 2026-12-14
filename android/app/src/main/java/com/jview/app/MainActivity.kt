@@ -152,6 +152,15 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun handleIntent(i: Intent?) {
         if (i == null) return
+        if (i.action == Intent.ACTION_VIEW || i.action == Intent.ACTION_SEND) {
+            S.diag.setLength(0)
+            S.diag("Запрос: ${i.action?.substringAfterLast('.')}, тип: ${i.type}, флаги: 0x${Integer.toHexString(i.flags)}")
+            S.diag("data: ${describeUri(i.data)}")
+            @Suppress("DEPRECATION")
+            val st: Uri? = i.getParcelableExtra(Intent.EXTRA_STREAM)
+            if (st != null) S.diag("stream: ${describeUri(st)}")
+            i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { S.diag("text: ${it.length} симв.") }
+        }
         if (handleDebugExtras(i)) return
         when (i.action) {
             Intent.ACTION_VIEW -> i.data?.let { openUri(it) } ?: toast("Приложение не передало файл")
@@ -280,6 +289,7 @@ class MainActivity : Activity() {
         } ?: return
         // statSize < 0 — это поток (так часто отдают файлы мессенджеры и почта)
         val isStream = pfd.statSize < 0
+        S.diag("Открытие: $name, размер по дескриптору: ${pfd.statSize}${if (pfd.statSize < 0) " (поток)" else ""}")
         // временные копии (поток, текст) в «Недавние» не попадают
         val remember = !isStream && !(uri.scheme == "file" && (uri.path ?: "").startsWith(cacheDir.absolutePath))
 
@@ -295,12 +305,14 @@ class MainActivity : Activity() {
         S.exec.execute {
             try {
                 val fd = if (isStream) copyToCache(pfd) else pfd.detachFd()
+                S.diag("Дескриптор передан ядру: $fd")
                 val h = Native.open(fd, name, temp, encoding, Progress { ph, d, t ->
                     ui.post { current?.onOpenProgress(ph, d, t) }
                     true
                 })
                 ui.post { onOpened(h, if (remember) uri else null, name) }
             } catch (e: Throwable) {
+                S.diag("Ошибка: $e")
                 ui.post {
                     S.busy = false
                     current?.onOpenFailed(name, e.message ?: e.toString())
@@ -332,6 +344,7 @@ class MainActivity : Activity() {
                 }
             }
         }
+        S.diag("Скопировано из потока: ${tmp.length()} байт")
         return ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).detachFd()
     }
 
@@ -378,6 +391,8 @@ class MainActivity : Activity() {
         S.errorOffset = info.optLong("errorOffset", -1)
         S.clearTree()
         S.roots.addAll(S.parseItems(Native.top(h), 0))
+        S.diag("Ядро: размер ${S.size}, кодировка ${S.encodingName}, значений верхнего уровня ${S.roots.size}, ошибка: ${S.error ?: "нет"}")
+        S.diag("Экран: ${if (current == null) "НЕТ активного экрана" else "есть"}")
         S.visible.addAll(S.roots)
         if (uri != null) addRecent(uri, name)
         val a = current ?: return
@@ -710,6 +725,12 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun describeUri(u: Uri?): String {
+        if (u == null) return "нет"
+        val path = u.path ?: ""
+        return "${u.scheme}://${u.authority ?: ""}/…${path.takeLast(40)}"
+    }
+
     private fun about() {
         AlertDialog.Builder(this)
             .setTitle("JView ${appVersion()}")
@@ -720,9 +741,11 @@ class MainActivity : Activity() {
                     "• Поиск: кнопка «Поиск» вверху.\n" +
                     "• Файлы можно открывать из файлового менеджера («Открыть с помощью») и через «Поделиться».\n\n" +
                     "Версия приложения: ${appVersion()}\nВерсия ядра: ${Native.version()}\n\n" +
-                    "https://github.com/alexsumf-blip/jview"
+                    "https://github.com/alexsumf-blip/jview" +
+                    (if (S.diag.isNotEmpty()) "\n\nДиагностика последнего открытия:\n${S.diag}" else "")
             )
             .setPositiveButton("OK", null)
+            .setNeutralButton("Копировать") { _, _ -> copy("JView ${appVersion()}\n${S.diag}", "Скопировано") }
             .show()
     }
 

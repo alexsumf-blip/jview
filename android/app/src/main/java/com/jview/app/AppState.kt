@@ -24,6 +24,13 @@ object AppState {
     var name = ""
     var encoding: String? = null
     var busy = false
+    /** Диагностика последнего открытия (видна в «О программе»). */
+    val diag = StringBuilder()
+    fun diag(line: String) {
+        if (diag.length > 4000) diag.setLength(0)
+        diag.append(line).append('\n')
+    }
+
     /** Имя для текста, полученного через «Поделиться». */
     var pendingTextName: String? = null
 
