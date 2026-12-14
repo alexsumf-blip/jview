@@ -1,8 +1,11 @@
 fn main() {
-    // Манифест: визуальные стили (Common Controls 6), учёт DPI, поддержка Windows 7–11.
+    // Ресурсы exe: иконка, манифест (визуальные стили, DPI, Windows 7–11), сведения о версии.
+    println!("cargo:rerun-if-changed=assets/jview.rc");
+    println!("cargo:rerun-if-changed=assets/jview.ico");
+    println!("cargo:rerun-if-changed=assets/jview.manifest");
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
-        use embed_manifest::{embed_manifest, manifest::DpiAwareness, new_manifest};
-        embed_manifest(new_manifest("JView").dpi_awareness(DpiAwareness::System)).expect("не удалось встроить манифест");
+        embed_resource::compile("assets/jview.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("не удалось встроить ресурсы (иконку и манифест)");
     }
-    println!("cargo:rerun-if-changed=build.rs");
 }

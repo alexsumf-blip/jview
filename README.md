@@ -55,13 +55,20 @@ git push origin v0.2.0
 - В меню: недавние файлы, кодировка, копировать путь, свернуть всё, перейти к ошибке.
 - Тёмная тема включается вместе с системной.
 
-Собрать самому: Android Studio + NDK, затем
-```
-cargo install cargo-ndk
-rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/app/src/main/jniLibs build --release -p jview-android
-```
-и открыть папку `android` в Android Studio (или `gradle -p android assembleRelease`).
+### Собрать APK самому
+
+1. Поставить [Android Studio](https://developer.android.com/studio).
+2. В ней: Settings → Languages & Frameworks → Android SDK → вкладка **SDK Tools** →
+   отметить **NDK (Side by side)** → OK.
+3. Собрать ядро для Android: запустить `android\build-native.cmd`
+   (Linux/macOS: `android/build-native.sh`). Скрипт сам найдёт NDK и поставит
+   `cargo-ndk`.
+4. В Android Studio: File → Open → папка `android`. Дождаться синхронизации, затем
+   **Build → Build App Bundle(s) / APK(s) → Build APK(s)** или кнопка ▶ (запуск на
+   телефоне по USB).
+   Из терминала: `cd android` и `gradlew assembleRelease`.
+
+Ядро (шаг 3) нужно пересобирать только после изменений в Rust-коде.
 
 ## Программа для Windows
 

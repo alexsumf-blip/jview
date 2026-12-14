@@ -28,4 +28,4 @@ features = [
 ]
 
 [build-dependencies]
-embed-manifest = "1"
+embed-resource = "3.0.12"
