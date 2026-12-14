@@ -20,7 +20,7 @@ jobs:
           name: JView-windows10-11
           path: |
             target/release/JView.exe
-            target/release/jview.exe
+            target/release/jview-cli.exe
           retention-days: 7
 
   # Сборка, которая работает на Windows 7, 8, 10 и 11.
@@ -74,8 +74,14 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle -p android assembleRelease --stacktrace
-      - run: ls -la android/app/build/outputs/apk/release/
+        run: gradle -p android assembleRelease -PskipRust --stacktrace
+      - name: Проверка, что ядро внутри APK
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          ls -la "$APK"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l "$APK" | grep "lib/$abi/libjview_jni.so" || { echo "::error::В APK нет lib/$abi/libjview_jni.so"; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: JView-android

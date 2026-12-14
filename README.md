@@ -29,7 +29,7 @@
 1. Вкладка **Actions** → последний зелёный запуск **CI**.
 2. Внизу страницы, в разделе **Artifacts**:
    - `JView-windows7-11` — работает на Windows 7, 8, 10, 11;
-   - `JView-windows10-11` — то же для Windows 10/11 (+ консольная утилита `jview.exe`).
+   - `JView-windows10-11` — то же для Windows 10/11 (+ консольная утилита `jview-cli.exe`).
 3. Распаковать zip, запустить `JView.exe`. Установка не нужна.
 
    - `JView-android` — APK для Android 5.0 и новее.
@@ -43,7 +43,7 @@ git push origin v0.2.0
 ```
 Через ~10 минут на странице Releases появится «JView v0.2.0» со всеми файлами.
 Номер из метки попадает во все программы: заголовок окна и «О программе» на Windows,
-свойства exe, `jview --version`, «О программе» на Android и сведения о приложении.
+свойства exe, `jview-cli --version`, «О программе» на Android и сведения о приложении.
 Промежуточные сборки помечены `-dev` (например, `0.1.0-dev`); базовый номер для них
 задаётся в `Cargo.toml` (`[workspace.package] version`).
 (Или на GitHub: Actions → Release → Run workflow → ввести `v0.2.0`.)
@@ -77,15 +77,17 @@ git push origin v0.2.0
 1. Поставить [Android Studio](https://developer.android.com/studio).
 2. В ней: Settings → Languages & Frameworks → Android SDK → вкладка **SDK Tools** →
    отметить **NDK (Side by side)** → OK.
-3. Собрать ядро для Android: запустить `android\build-native.cmd`
-   (Linux/macOS: `android/build-native.sh`). Скрипт сам найдёт NDK и поставит
-   `cargo-ndk`.
+3. **Один раз** запустить `android\build-native.cmd` (Linux/macOS:
+   `android/build-native.sh`): он поставит `cargo-ndk` и нужные цели Rust.
+   После этого перезапустить Android Studio.
 4. В Android Studio: File → Open → папка `android`. Дождаться синхронизации, затем
    **Build → Build App Bundle(s) / APK(s) → Build APK(s)** или кнопка ▶ (запуск на
    телефоне по USB).
    Из терминала: `cd android` и `gradlew assembleRelease`.
 
-Ядро (шаг 3) нужно пересобирать только после изменений в Rust-коде.
+Ядро на Rust (`libjview_jni.so`) Gradle собирает сам перед каждой сборкой APK.
+Если не найден NDK или `cargo-ndk`, сборка остановится с понятной подсказкой,
+битый APK без ядра не получится.
 
 ## Программа для Windows
 
@@ -107,7 +109,7 @@ git push origin v0.2.0
 ## Структура
 
 ```
-core/      ядро на Rust: индекс, узлы, поиск, кодировки (+ консольная утилита jview)
+core/      ядро на Rust: индекс, узлы, поиск, кодировки (+ консольная утилита jview-cli)
 windows/   окно Win32 (JView.exe)
 android/   приложение на Kotlin (android/app) и JNI-мост к ядру (android/rust)
 ```
@@ -149,19 +151,19 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo test --release     # тесты
 cargo build --release    # сборка
 ```
-Готовые файлы: `target/release/JView.exe` (окно) и `target/release/jview.exe`
+Готовые файлы: `target/release/JView.exe` (окно) и `target/release/jview-cli.exe`
 (консольная утилита).
 
 ### 3. Консольная утилита (пока вместо интерфейса)
 
 ```
-jview info  файл.json                         # открыть, показать статистику
-jview ls    файл.json 0/1 8000000 20          # дети узла по пути 0/1, с 8000000-го, 20 шт.
-jview find  файл.json "Привет"                # поиск без учёта регистра
-jview find  файл.json "id" --keys -w          # только ключи, целое слово
-jview find  файл.json "\d{3}-\d{4}" -r        # regex
-jview info  файл.json --enc windows-1251      # принудительная кодировка
-jview gen   test.json 2048 records            # сгенерировать тестовый файл 2 ГБ
+jview-cli info  файл.json                         # открыть, показать статистику
+jview-cli ls    файл.json 0/1 8000000 20          # дети узла по пути 0/1, с 8000000-го, 20 шт.
+jview-cli find  файл.json "Привет"                # поиск без учёта регистра
+jview-cli find  файл.json "id" --keys -w          # только ключи, целое слово
+jview-cli find  файл.json "\d{3}-\d{4}" -r        # regex
+jview-cli info  файл.json --enc windows-1251      # принудительная кодировка
+jview-cli gen   test.json 2048 records            # сгенерировать тестовый файл 2 ГБ
 ```
 
 ### Сборка под Windows 7

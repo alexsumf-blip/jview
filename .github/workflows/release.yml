@@ -49,7 +49,7 @@ jobs:
             cp target/release/JView.exe "dist/JView-$TAG-windows.exe"
             echo "::warning::Сборка под Windows 7 не удалась, в релизе версия для Windows 10/11"
           fi
-          cp target/release/jview.exe "dist/jview-cli-$TAG-windows.exe"
+          cp target/release/jview-cli.exe "dist/jview-cli-$TAG-windows.exe"
           ls -la dist
       - uses: actions/upload-artifact@v4
         with:
@@ -95,7 +95,10 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle -p android assembleRelease -PversionName="$JVIEW_VERSION" -PversionCode="${{ github.run_number }}"
+          gradle -p android assembleRelease -PskipRust -PversionName="$JVIEW_VERSION" -PversionCode="${{ github.run_number }}"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -q "lib/$abi/libjview_jni.so" || { echo "::error::В APK нет ядра для $abi"; exit 1; }
+          done
           mkdir dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/JView-$TAG-android.apk"
       - uses: actions/upload-artifact@v4
