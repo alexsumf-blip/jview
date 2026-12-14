@@ -1,5 +1,6 @@
 //! jview-core — ядро просмотрщика JSON (позже и XML) для огромных файлов.
 
+pub mod archive;
 pub mod encoding;
 pub mod export;
 pub mod format;
@@ -35,6 +36,8 @@ pub use search::{Hit, Scope, SearchEnd, SearchOptions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// Распаковка .gz / .zip во временный файл.
+    Unpacking,
     /// Проверка/определение кодировки.
     Detecting,
     /// Перекодирование во временный UTF-8 файл.
@@ -53,8 +56,10 @@ pub enum Format {
 pub struct OpenOptions {
     /// Принудительная кодировка (имя, например "windows-1251").
     pub encoding: Option<String>,
-    /// Куда писать временный файл при перекодировании (на Android — cacheDir).
+    /// Куда писать временный файл при перекодировании и распаковке (на Android — cacheDir).
     pub temp_dir: Option<PathBuf>,
+    /// Какой файл открыть из ZIP-архива (если в нём несколько JSON/XML).
+    pub zip_entry: Option<String>,
 }
 
 #[derive(Debug)]
@@ -64,6 +69,8 @@ pub enum OpenError {
     /// Не обычный файл (канал/поток): размер неизвестен, отобразить в память нельзя.
     NotAFile,
     Cancelled,
+    /// В ZIP-архиве несколько подходящих файлов — надо выбрать (`OpenOptions::zip_entry`).
+    ChooseEntry(Vec<String>),
 }
 
 impl std::fmt::Display for OpenError {
@@ -77,6 +84,10 @@ impl std::fmt::Display for OpenError {
                 "this is a data stream, not a file — save it to a file first"
             )),
             OpenError::Cancelled => f.write_str(&crate::tr!("скасовано", "отменено", "cancelled")),
+            OpenError::ChooseEntry(list) => {
+                let n = list.len();
+                f.write_str(&crate::tr!("в архіві {n} файлів — виберіть один", "в архиве {n} файлов — выберите один", "the archive has {n} files — choose one"))
+            }
         }
     }
 }
@@ -130,6 +141,8 @@ pub struct Document {
     pub encoding: Detected,
     pub format: Format,
     pub index: Index,
+    /// Откуда распакован: "gzip" или "zip: имя/в/архиве".
+    pub packed: Option<String>,
 }
 
 impl Document {
@@ -155,7 +168,46 @@ impl Document {
         if !meta.is_file() {
             return Err(OpenError::NotAFile);
         }
-        let file_size = meta.len();
+        let src = Storage::map(&file)?;
+        // .gz / .zip: распаковать во временный файл и открыть его
+        if let Some(kind) = archive::detect(&src.bytes()[..src.bytes().len().min(4)]) {
+            let tmp = match &opts.temp_dir {
+                Some(d) => tempfile::tempfile_in(d)?,
+                None => tempfile::tempfile()?,
+            };
+            let packed;
+            {
+                let mut w = BufWriter::with_capacity(4 << 20, &tmp);
+                let mut p = |d, t| progress(Phase::Unpacking, d, t);
+                let ok = match kind {
+                    archive::Kind::Gzip => {
+                        packed = "gzip".to_string();
+                        archive::gunzip(src.bytes(), &mut w, &mut p)?
+                    }
+                    archive::Kind::Zip => {
+                        let entries = archive::zip_entries(src.bytes())?;
+                        let e = archive::pick_entry(&entries, opts.zip_entry.as_deref()).map_err(OpenError::ChooseEntry)?;
+                        packed = format!("zip: {}", e.name);
+                        archive::unzip(src.bytes(), &e, &mut w, &mut p)?
+                    }
+                };
+                if !ok {
+                    return Err(OpenError::Cancelled);
+                }
+                std::io::Write::flush(&mut w)?;
+            }
+            drop(src);
+            let mut doc = Self::open_plain(tmp, path, opts, progress)?;
+            doc.packed = Some(packed);
+            return Ok(doc);
+        }
+        drop(src);
+        Self::open_plain(file, path, opts, progress)
+    }
+
+    /// Открыть несжатый файл.
+    fn open_plain(file: File, path: &Path, opts: &OpenOptions, progress: &mut dyn FnMut(Phase, u64, u64) -> bool) -> Result<Document, OpenError> {
+        let file_size = file.metadata()?.len();
         let src = Storage::map(&file)?;
         let bytes = src.bytes();
 
@@ -193,7 +245,7 @@ impl Document {
                     (None, Some(Ok(index))) => {
                         let encoding = Detected { encoding: TextEncoding::Utf8, bom_len: 0, source: DetectSource::ValidUtf8 };
                         let format = if index.xml { Format::Xml } else { Format::Json };
-                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index });
+                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index, packed: None });
                     }
                     (None, None) => unreachable!(),
                     (Some(b), _) => encoding::guess_legacy(bytes, b),
@@ -225,7 +277,7 @@ impl Document {
         let data = &storage.bytes()[base..];
         let index = build_index(data, &mut |d, t| progress(Phase::Indexing, d, t)).map_err(|_| OpenError::Cancelled)?;
         let format = if index.xml { Format::Xml } else { Format::Json };
-        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index })
+        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index, packed: None })
     }
 
     /// Текст документа в UTF-8 (без BOM).

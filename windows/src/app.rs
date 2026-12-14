@@ -10,7 +10,7 @@ use jview_core::tr;
 use jview_core::encoding::COMMON_LABELS;
 use jview_core::export::{self, ExportMode};
 use jview_core::nav::{self, Bookmarks, History};
-use jview_core::{search, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
+use jview_core::{search, Document, HitPlace, OpenError, OpenOptions, Phase, Scope, SearchEnd, SearchOptions};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -146,7 +146,7 @@ unsafe fn checked(h: HWND) -> bool {
 // ---------- состояние ----------
 struct OpenJob {
     path: PathBuf,
-    result: Option<Result<Document, String>>,
+    result: Option<Result<Document, OpenError>>,
 }
 
 struct App {
@@ -177,6 +177,8 @@ struct App {
     nodes: RefCell<Vec<Node>>,
     path: RefCell<Option<PathBuf>>,
     enc_override: RefCell<Option<String>>,
+    /// Какой файл открыть из ZIP (выбран пользователем).
+    zip_entry: RefCell<Option<String>>,
     opening: Cell<bool>,
     open_job: Arc<Mutex<OpenJob>>,
     recent: RefCell<Vec<PathBuf>>,
@@ -351,6 +353,7 @@ pub fn run() {
             nodes: RefCell::new(Vec::new()),
             path: RefCell::new(None),
             enc_override: RefCell::new(None),
+            zip_entry: RefCell::new(None),
             opening: Cell::new(false),
             open_job: Arc::new(Mutex::new(OpenJob { path: PathBuf::new(), result: None })),
             recent: RefCell::new(load_recent()),
@@ -1091,16 +1094,20 @@ fn open_path(a: &Rc<App>, path: PathBuf) {
     a.opening.set(true);
     stop_search(a);
     clear_document(a);
+    if a.path.borrow().as_ref() != Some(&path) {
+        *a.zip_entry.borrow_mut() = None;
+    }
     *a.path.borrow_mut() = Some(path.clone());
     let shown = path.display();
     a.set_status(0, &tr!("Відкриття {shown}…", "Открытие {shown}…", "Opening {shown}…"));
     let enc = a.enc_override.borrow().clone();
+    let zip_entry = a.zip_entry.borrow().clone();
     let job = a.open_job.clone();
     job.lock().unwrap().path = path.clone();
     let hwnd = a.hwnd.get() as isize;
     std::thread::spawn(move || {
         let mut last = (Phase::Detecting, u64::MAX);
-        let r = Document::open(&path, &OpenOptions { encoding: enc, temp_dir: None }, &mut |ph, d, t| {
+        let r = Document::open(&path, &OpenOptions { encoding: enc, temp_dir: None, zip_entry }, &mut |ph, d, t| {
             let pm = if t > 0 { d * 1000 / t } else { 0 };
             if (ph, pm / 5) != (last.0, last.1 / 5) {
                 last = (ph, pm);
@@ -1108,12 +1115,13 @@ fn open_path(a: &Rc<App>, path: PathBuf) {
                     Phase::Detecting => 0,
                     Phase::Decoding => 1,
                     Phase::Indexing => 2,
+                    Phase::Unpacking => 3,
                 };
                 unsafe { PostMessageW(hwnd as HWND, WM_OPEN_PROGRESS, code, pm as isize) };
             }
             true
         });
-        job.lock().unwrap().result = Some(r.map_err(|e| e.to_string()));
+        job.lock().unwrap().result = Some(r);
         unsafe { PostMessageW(hwnd as HWND, WM_OPEN_DONE, 0, 0) };
     });
 }
@@ -1147,7 +1155,11 @@ fn open_hint() -> String {
 /// Кодировка и размер файла в строке состояния.
 fn file_status(a: &App, doc: &Document) {
     let fmt = if doc.index.xml { "XML" } else { "JSON" };
-    a.set_status(3, &format!("{fmt} · {}", doc.encoding.encoding.name()));
+    let packed = match &doc.packed {
+        Some(p) => format!(" · {}", if p == "gzip" { "gz".to_string() } else { "zip".to_string() }),
+        None => String::new(),
+    };
+    a.set_status(3, &format!("{fmt} · {}{packed}", doc.encoding.encoding.name()));
     let mut info = human_size(doc.file_size);
     if doc.is_multi_root() {
         let n = doc.index.root.child_count;
@@ -1219,6 +1231,16 @@ fn on_open_done(a: &Rc<App>) {
                 a.set_status(0, &tr!("Помилка в позиції {off}: {msg} (показано до неї)", "Ошибка в позиции {off}: {msg} (показано до неё)", "Error at offset {off}: {msg} (shown up to it)"));
             }
         }
+        Some(Err(OpenError::ChooseEntry(list))) => {
+            // в ZIP несколько файлов — спросить, какой открыть
+            a.set_status(0, &tr!("Виберіть файл в архіві", "Выберите файл в архиве", "Choose a file in the archive"));
+            if let Some(name) = unsafe { choose_zip_entry(a, &list) } {
+                *a.zip_entry.borrow_mut() = Some(name);
+                open_path(a, path);
+            } else {
+                a.set_status(0, &open_hint());
+            }
+        }
         Some(Err(e)) => {
             let shown = path.display();
             a.set_status(0, &tr!("Не вдалося відкрити: {e}", "Не удалось открыть: {e}", "Could not open: {e}"));
@@ -1232,6 +1254,25 @@ fn on_open_done(a: &Rc<App>) {
     }
 }
 
+/// Меню со списком файлов архива; None — отказались.
+unsafe fn choose_zip_entry(a: &App, list: &[String]) -> Option<String> {
+    unsafe {
+        let m = CreatePopupMenu();
+        let title = wide(&tr!("Який файл відкрити з архіву?", "Какой файл открыть из архива?", "Which file to open from the archive?"));
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, title.as_ptr());
+        AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+        for (i, n) in list.iter().take(500).enumerate() {
+            let w = wide(&n.replace('&', "&&"));
+            AppendMenuW(m, MF_STRING, i + 1, w.as_ptr());
+        }
+        let mut rc: RECT = std::mem::zeroed();
+        GetWindowRect(a.tree.get(), &mut rc);
+        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, rc.left + a.s(40), rc.top + a.s(20), 0, a.hwnd.get(), std::ptr::null());
+        DestroyMenu(m);
+        if cmd > 0 { list.get(cmd as usize - 1).cloned() } else { None }
+    }
+}
+
 fn message(a: &App, text: &str, icon: u32) {
     let t = wide(text);
     let c = wide("JView");
@@ -1242,9 +1283,9 @@ unsafe fn choose_file(a: &App) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 32768];
         let filter: Vec<u16> = tr!(
-            "JSON і XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0Усі файли (*.*)\0*.*\0\0",
-            "JSON и XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0Все файлы (*.*)\0*.*\0\0",
-            "JSON and XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0All files (*.*)\0*.*\0\0"
+            "JSON і XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0.gz / .zip\0*.gz;*.zip\0Усі файли (*.*)\0*.*\0\0",
+            "JSON и XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0.gz / .zip\0*.gz;*.zip\0Все файлы (*.*)\0*.*\0\0",
+            "JSON and XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0.gz / .zip\0*.gz;*.zip\0All files (*.*)\0*.*\0\0"
         )
         .encode_utf16()
         .collect();
@@ -2290,6 +2331,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let phase = match wp {
                     0 => tr!("Перевірка кодування", "Проверка кодировки", "Checking encoding"),
                     1 => tr!("Перекодування", "Перекодирование", "Converting encoding"),
+                    3 => tr!("Розпакування", "Распаковка", "Unpacking"),
                     _ => tr!("Індексація", "Индексация", "Indexing"),
                 };
                 a.set_status(0, &format!("{phase}… {}%", lp / 10));

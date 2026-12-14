@@ -16,7 +16,10 @@ object Native {
     }
 
     /** Открыть документ; fd переходит во владение ядра. Ошибка — RuntimeException. */
-    @JvmStatic external fun open(fd: Int, name: String, tempDir: String, encoding: String?, listener: Progress?): Long
+    /** zipEntry — какой файл открыть из ZIP (null — единственный подходящий).
+     *  Если в ZIP несколько файлов, сообщение исключения: "\u0001ZIP\n" + имена через \n.
+     *  Прогресс распаковки .gz/.zip приходит с phase = 8. */
+    @JvmStatic external fun open(fd: Int, name: String, tempDir: String, encoding: String?, zipEntry: String?, listener: Progress?): Long
     @JvmStatic external fun close(h: Long)
     @JvmStatic external fun info(h: Long): String
     @JvmStatic external fun encodings(): String
