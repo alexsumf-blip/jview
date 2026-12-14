@@ -223,8 +223,37 @@ fn install_crash_report() {
     }));
 }
 
+/// Аварии уровня системы (обращение по неверному адресу и т.п.) — тоже в crash.txt.
+unsafe extern "system" fn crash_veh(info: *mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
+    use std::sync::atomic::AtomicBool;
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    unsafe {
+        let rec = &*(*info).ExceptionRecord;
+        let code = rec.ExceptionCode as u32;
+        let fatal = matches!(code, 0xC0000005 | 0xC000001D | 0xC0000094 | 0xC00000FD | 0xC0000096);
+        if fatal && !ONCE.swap(true, Ordering::SeqCst) {
+            let base = GetModuleHandleW(std::ptr::null()) as usize;
+            let addr = rec.ExceptionAddress as usize;
+            let text = format!(
+                "JView {}\nexception 0x{code:08X} at 0x{addr:X} (JView.exe+0x{:X}), data 0x{:X}\n\n{}",
+                jview_core::version(),
+                addr.wrapping_sub(base),
+                rec.ExceptionInformation[1],
+                std::backtrace::Backtrace::force_capture()
+            );
+            if let Some(d) = std::env::var_os("APPDATA") {
+                let dir = PathBuf::from(d).join("JView");
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(dir.join("crash.txt"), text);
+            }
+        }
+    }
+    0 // продолжить обычную обработку
+}
+
 pub fn run() {
     install_crash_report();
+    unsafe { windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(1, Some(crash_veh)) };
     unsafe {
         let icc = INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,

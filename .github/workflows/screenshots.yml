@@ -24,6 +24,10 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # имена функций в отчёте об аварии
+      CARGO_PROFILE_RELEASE_STRIP: "false"
+      CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only"
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
