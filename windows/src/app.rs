@@ -43,6 +43,7 @@ const ID_RESULTS: i32 = 110;
 const CMD_OPEN: u16 = 1001;
 const CMD_REOPEN: u16 = 1002;
 const CMD_EXIT: u16 = 1003;
+const CMD_ASSOCIATE: u16 = 1004;
 const CMD_COPY_VALUE: u16 = 1010;
 const CMD_COPY_PATH: u16 = 1011;
 const CMD_COPY_KEY: u16 = 1012;
@@ -253,6 +254,16 @@ unsafe extern "system" fn crash_veh(info: *mut windows_sys::Win32::System::Diagn
 
 pub fn run() {
     install_crash_report();
+    // JView.exe --register — зарегистрировать для JSON-файлов без окна (для установки)
+    if std::env::args().nth(1).as_deref() == Some("--register") {
+        i18n::set_lang(effective_lang(&load_settings()));
+        let desc = tr!("JSON-файл (JView)", "JSON-файл (JView)", "JSON file (JView)");
+        let code = match crate::assoc::register(theme::windows_build(), &desc) {
+            Ok(_) => 0,
+            Err(_) => 1,
+        };
+        std::process::exit(code);
+    }
     unsafe { windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(1, Some(crash_veh)) };
     unsafe {
         let icc = INITCOMMONCONTROLSEX {
@@ -571,6 +582,33 @@ unsafe fn relabel(a: &App) {
     }
 }
 
+// ---------- программа по умолчанию ----------
+fn associate(a: &App) {
+    let exts = crate::assoc::EXTENSIONS.join(", ");
+    let desc = tr!("JSON-файл (JView)", "JSON-файл (JView)", "JSON file (JView)");
+    match crate::assoc::register(theme::windows_build(), &desc) {
+        Ok(crate::assoc::Outcome::Done) => message(
+            a,
+            &tr!(
+                "Готово: JView відкриває {exts} за замовчуванням.\n\nЯкщо перенесете JView.exe в іншу папку — виконайте цю команду ще раз.",
+                "Готово: JView открывает {exts} по умолчанию.\n\nЕсли перенесёте JView.exe в другую папку — выполните эту команду ещё раз.",
+                "Done: JView now opens {exts} by default.\n\nIf you move JView.exe to another folder, run this command again."
+            ),
+            MB_ICONINFORMATION,
+        ),
+        Ok(crate::assoc::Outcome::OpenedSettings) => message(
+            a,
+            &tr!(
+                "JView зареєстровано для {exts}.\n\nWindows дозволяє вибрати програму за замовчуванням тільки вам — відкрилося вікно «Програми за замовчуванням»: виберіть там JView для потрібних розширень (у Windows 10 — «Вибрати стандартні програми за типом файлу»).\n\nJView також з’явився в меню «Відкрити за допомогою». Якщо перенесете JView.exe в іншу папку — виконайте цю команду ще раз.",
+                "JView зарегистрирован для {exts}.\n\nWindows разрешает выбрать программу по умолчанию только вам — открылось окно «Приложения по умолчанию»: выберите там JView для нужных расширений (в Windows 10 — «Выбор стандартных приложений для типов файлов»).\n\nJView также появился в меню «Открыть с помощью». Если перенесёте JView.exe в другую папку — выполните эту команду ещё раз.",
+                "JView is registered for {exts}.\n\nWindows only lets you choose the default app yourself — the Default apps settings have opened: pick JView there for the extensions you need (on Windows 10: “Choose default apps by file type”).\n\nJView also appears in “Open with”. If you move JView.exe to another folder, run this command again."
+            ),
+            MB_ICONINFORMATION,
+        ),
+        Err(e) => message(a, &tr!("Не вдалося зареєструвати JView: {e}", "Не удалось зарегистрировать JView: {e}", "Could not register JView: {e}"), MB_ICONERROR),
+    }
+}
+
 // ---------- настройки: язык и тема ----------
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThemeChoice {
@@ -754,6 +792,16 @@ unsafe fn build_menu(a: &App) {
         }
         popup(file, enc, &tr!("&Кодування", "&Кодировка", "&Encoding"));
         a.menu_enc.set(enc);
+        sep(file);
+        add(
+            file,
+            CMD_ASSOCIATE,
+            &tr!(
+                "Зробити JView програмою за замовчуванням для JSON…",
+                "Сделать JView программой по умолчанию для JSON…",
+                "Make JView the default app for JSON…"
+            ),
+        );
         sep(file);
         add(file, CMD_EXIT, &tr!("Ви&хід", "&Выход", "E&xit"));
         popup(bar, file, &tr!("&Файл", "&Файл", "&File"));
@@ -1497,8 +1545,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 rc.right -= a.s(2);
                 SetBkMode(dis.hDC, TRANSPARENT as i32);
                 SetTextColor(dis.hDC, if a.dark.get() { dark::PANEL_TEXT } else { GetSysColor(COLOR_BTNTEXT) });
-                let w: Vec<u16> = text.encode_utf16().collect();
-                DrawTextW(dis.hDC, w.as_ptr(), w.len() as i32, &mut rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                // строка с нулём в конце: у пустого Vec «висячий» указатель, и Windows по нему читает
+                let w = wide(&text);
+                DrawTextW(dis.hDC, w.as_ptr(), (w.len() - 1) as i32, &mut rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
                 1
             }
             theme::WM_UAHDRAWMENU if a.dark.get() => {
@@ -1646,6 +1695,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         },
                         MB_ICONINFORMATION,
                     ),
+                    CMD_ASSOCIATE => associate(&a),
                     CMD_LANG_AUTO => set_language(&a, None),
                     _ if (CMD_LANG_BASE..CMD_LANG_BASE + Lang::ALL.len() as u16).contains(&id) => {
                         set_language(&a, Some(Lang::ALL[(id - CMD_LANG_BASE) as usize]))

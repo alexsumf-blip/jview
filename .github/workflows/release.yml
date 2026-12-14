@@ -1,25 +1,55 @@
 name: Release
 
-# Запускается, когда в репозиторий приходит метка версии: git tag v0.2.0 && git push origin v0.2.0
-# (или вручную: Actions → Release → Run workflow, указав метку).
+# Релиз выходит сам, когда на main меняется version в Cargo.toml
+# ([workspace.package] version = "0.2.0" → релиз v0.2.0, если его ещё нет).
+# Также можно: метка git (git tag v0.2.0 && git push origin v0.2.0)
+# или вручную: Actions → Release → Run workflow.
 on:
   push:
+    branches: [main]
+    paths: ['Cargo.toml']
     tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Метка версии, например v0.2.0'
-        required: true
+        description: 'Метка версии, например v0.2.0 (пусто — из Cargo.toml)'
+        required: false
 
 permissions:
   contents: write
 
-env:
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
-
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      go: ${{ steps.v.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          VER=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          if [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"
+          elif [ -n "$INPUT_TAG" ]; then TAG="$INPUT_TAG"
+          else TAG="v$VER"; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "branch" ] && gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            echo "Релиз $TAG уже есть — пропускаю"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Выпускаю $TAG"
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
   windows:
+    needs: prepare
+    if: needs.prepare.outputs.go == 'true'
     runs-on: windows-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - name: Номер версии из метки
@@ -57,7 +87,11 @@ jobs:
           path: dist/*
 
   android:
+    needs: prepare
+    if: needs.prepare.outputs.go == 'true'
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - name: Номер версии из метки
@@ -107,8 +141,10 @@ jobs:
           path: dist/*
 
   publish:
-    needs: [windows, android]
+    needs: [prepare, windows, android]
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -118,6 +154,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
           name: JView ${{ env.TAG }}
           generate_release_notes: true
           body: |
