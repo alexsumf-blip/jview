@@ -149,6 +149,40 @@ pub fn reveal_positions(v: &View, off: u64) -> Vec<usize> {
     out
 }
 
+/// Смещение узла в документе: по нему узел можно найти снова (`reveal_positions`),
+/// в том числе после того, как файл открыт заново.
+pub fn node_offset(v: &View, n: &Node) -> Option<u64> {
+    match n {
+        Node::Value { child, .. } => Some(child.key.map_or(child.value.start, |k| k.start)),
+        Node::Group { container, from, .. } => v.children(container, *from, 1).first().map(|c| c.key.map_or(c.value.start, |k| k.start)),
+    }
+}
+
+/// Позиции в дереве до последнего элемента: последняя строка NDJSON или
+/// последний элемент главного контейнера (массива, объекта, корня XML).
+/// Нужно для слежения за файлом, как `tail -f`.
+pub fn end_positions(v: &View) -> Vec<usize> {
+    let root = v.root();
+    if root.child_count == 0 {
+        return Vec::new();
+    }
+    let top = top_level(v);
+    let main = if root.child_count == 1 { Some(0) } else { main_root(v, &top) };
+    let Some(m) = main else {
+        return positions_for_index(root.child_count, root.child_count - 1);
+    };
+    let mut out = positions_for_index(root.child_count, m as u64);
+    if let Some(ch) = v.children(&root, m as u64, 1).first() {
+        if is_container(ch.kind) {
+            let c = v.container(ch.value.start);
+            if c.child_count > 0 {
+                out.extend(positions_for_index(c.child_count, c.child_count - 1));
+            }
+        }
+    }
+    out
+}
+
 pub fn human_size(n: u64) -> String {
     let f = n as f64;
     if f >= 1073741824.0 {

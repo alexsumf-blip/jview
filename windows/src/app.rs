@@ -54,6 +54,7 @@ const CMD_NEXT: u16 = 1021;
 const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
 const CMD_ABOUT: u16 = 1030;
+const CMD_WATCH: u16 = 1024;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -68,6 +69,7 @@ const WM_OPEN_PROGRESS: u32 = WM_APP + 1;
 const WM_OPEN_DONE: u32 = WM_APP + 2;
 const WM_SEARCH_UPDATE: u32 = WM_APP + 3;
 const WM_SEARCH_DONE: u32 = WM_APP + 4;
+const TIMER_WATCH: usize = 1;
 
 const SPLITTER: i32 = 5;
 const VALUE_MAX_BYTES: usize = 2 << 20;
@@ -131,6 +133,13 @@ struct OpenJob {
     result: Option<Result<Document, String>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AfterOpen {
+    Nothing,
+    Restore(u64),
+    End,
+}
+
 struct App {
     hwnd: Cell<HWND>,
     tree: Cell<HWND>,
@@ -154,6 +163,16 @@ struct App {
     menu_assoc: Cell<HMENU>,
     menu_theme: Cell<HMENU>,
     wrap: Cell<bool>,
+    /// Следить за файлом: при изменении открывать заново и переходить к концу (tail -f).
+    watch: Cell<bool>,
+    /// Что сделать после открытия: восстановить выделение или перейти к концу.
+    after_open: Cell<AfterOpen>,
+    /// Уже сказали в строке состояния, что файл изменился.
+    change_noted: Cell<bool>,
+    /// Когда закончилось последнее открытие и сколько оно длилось (чтобы большой
+    /// постоянно растущий файл не переоткрывался без остановки).
+    open_started: Cell<Option<std::time::Instant>>,
+    reload_after: Cell<Option<std::time::Instant>>,
 
     doc: RefCell<Option<Arc<Document>>>,
     nodes: RefCell<Vec<Node>>,
@@ -319,6 +338,11 @@ pub fn run() {
             menu_assoc: Cell::new(std::ptr::null_mut()),
             menu_theme: Cell::new(std::ptr::null_mut()),
             wrap: Cell::new(false),
+            watch: Cell::new(false),
+            after_open: Cell::new(AfterOpen::Nothing),
+            change_noted: Cell::new(false),
+            open_started: Cell::new(None),
+            reload_after: Cell::new(None),
             doc: RefCell::new(None),
             nodes: RefCell::new(Vec::new()),
             path: RefCell::new(None),
@@ -366,6 +390,7 @@ pub fn run() {
         a.hwnd.set(hwnd);
         create_children(&a, hinst);
         build_menu(&a);
+        SetTimer(hwnd, TIMER_WATCH, 1000, None);
         apply_theme(&a);
         layout(&a);
         ShowWindow(hwnd, SW_SHOWDEFAULT);
@@ -380,6 +405,7 @@ pub fn run() {
         let accels = [
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'O' as u16, cmd: CMD_OPEN },
             ACCEL { fVirt: FVIRTKEY, key: VK_F5, cmd: CMD_REOPEN },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'L' as u16, cmd: CMD_WATCH },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'F' as u16, cmd: CMD_FIND },
             ACCEL { fVirt: FVIRTKEY, key: VK_F3, cmd: CMD_NEXT },
             ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F3, cmd: CMD_PREV },
@@ -841,6 +867,7 @@ unsafe fn build_menu(a: &App) {
 
         let view = CreatePopupMenu();
         add(view, CMD_WRAP, &tr!("&Перенесення рядків у значенні", "&Перенос строк в значении", "&Wrap lines in value"));
+        add(view, CMD_WATCH, &tr!("&Стежити за файлом (як tail -f)\tCtrl+L", "&Следить за файлом (как tail -f)\tCtrl+L", "&Follow file changes (like tail -f)\tCtrl+L"));
         sep(view);
         let lang = CreatePopupMenu();
         add(lang, CMD_LANG_AUTO, &tr!("Як у системі", "Как в системе", "System default"));
@@ -901,6 +928,7 @@ unsafe fn update_enc_menu(a: &App) {
             CheckMenuItem(m, (CMD_ENC_BASE + i as u16) as u32, MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED });
         }
         CheckMenuItem(a.menu_view.get(), CMD_WRAP as u32, MF_BYCOMMAND | if a.wrap.get() { MF_CHECKED } else { MF_UNCHECKED });
+        CheckMenuItem(a.menu_view.get(), CMD_WATCH as u32, MF_BYCOMMAND | if a.watch.get() { MF_CHECKED } else { MF_UNCHECKED });
         let ck = |on: bool| MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED };
         for (i, ext) in crate::assoc::EXTENSIONS.iter().enumerate() {
             CheckMenuItem(a.menu_assoc.get(), (CMD_ASSOC_BASE + i as u16) as u32, ck(crate::assoc::is_registered(ext)));
@@ -1022,6 +1050,8 @@ fn open_path(a: &Rc<App>, path: PathBuf) {
         return;
     }
     a.opening.set(true);
+    a.open_started.set(Some(std::time::Instant::now()));
+    a.change_noted.set(false);
     stop_search(a);
     clear_document(a);
     *a.path.borrow_mut() = Some(path.clone());
@@ -1104,6 +1134,14 @@ fn refresh_status(a: &App) {
 
 fn on_open_done(a: &Rc<App>) {
     a.opening.set(false);
+    let after = a.after_open.replace(AfterOpen::Nothing);
+    // при обновлении (F5, слежение) окна с сообщениями не показываем — хватит строки состояния
+    let quiet = after != AfterOpen::Nothing;
+    if let Some(t) = a.open_started.get() {
+        // следующее автообновление не раньше, чем через удвоенное время открытия
+        let took = t.elapsed();
+        a.reload_after.set(Some(std::time::Instant::now() + took * 2));
+    }
     let (path, res) = {
         let mut j = a.open_job.lock().unwrap();
         (j.path.clone(), j.result.take())
@@ -1128,16 +1166,23 @@ fn on_open_done(a: &Rc<App>) {
                     }
                 }
                 SetFocus(a.tree.get());
+                match after {
+                    AfterOpen::Restore(off) if off < doc.data().len() as u64 => reveal(a, off),
+                    AfterOpen::End => reveal_end(a),
+                    _ => {}
+                }
             }
             file_status(a, &doc);
             let shown = path.display();
             if doc.file_size == 0 || doc.index.root.child_count == 0 {
                 a.set_status(0, &tr!("Файл порожній — у ньому немає даних", "Файл пустой — в нём нет данных", "The file is empty — it contains no data"));
-                message(
-                    a,
-                    &tr!("Файл порожній — у ньому немає даних:\n{shown}", "Файл пустой — в нём нет данных:\n{shown}", "The file is empty — it contains no data:\n{shown}"),
-                    MB_ICONINFORMATION,
-                );
+                if !quiet {
+                    message(
+                        a,
+                        &tr!("Файл порожній — у ньому немає даних:\n{shown}", "Файл пустой — в нём нет данных:\n{shown}", "The file is empty — it contains no data:\n{shown}"),
+                        MB_ICONINFORMATION,
+                    );
+                }
             } else if let Some(e) = &doc.index.error {
                 let (off, msg) = (e.offset, &e.message);
                 a.set_status(0, &tr!("Помилка в позиції {off}: {msg} (показано до неї)", "Ошибка в позиции {off}: {msg} (показано до неё)", "Error at offset {off}: {msg} (shown up to it)"));
@@ -1146,11 +1191,13 @@ fn on_open_done(a: &Rc<App>) {
         Some(Err(e)) => {
             let shown = path.display();
             a.set_status(0, &tr!("Не вдалося відкрити: {e}", "Не удалось открыть: {e}", "Could not open: {e}"));
-            message(
-                a,
-                &tr!("Не вдалося відкрити файл:\n{shown}\n\n{e}", "Не удалось открыть файл:\n{shown}\n\n{e}", "Could not open the file:\n{shown}\n\n{e}"),
-                MB_ICONERROR,
-            );
+            if !quiet {
+                message(
+                    a,
+                    &tr!("Не вдалося відкрити файл:\n{shown}\n\n{e}", "Не удалось открыть файл:\n{shown}\n\n{e}", "Could not open the file:\n{shown}\n\n{e}"),
+                    MB_ICONERROR,
+                );
+            }
         }
         None => {}
     }
@@ -1300,6 +1347,81 @@ unsafe fn reveal(a: &App, off: u64) {
             send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, parent);
             send(a.tree.get(), TVM_ENSUREVISIBLE, 0, parent);
         }
+    }
+}
+
+/// Выделить последний элемент (последнюю строку NDJSON, последний элемент массива).
+fn reveal_end(a: &App) {
+    let Some(doc) = a.doc() else { return };
+    let pos = outline::end_positions(&doc.view());
+    unsafe {
+        let mut parent = TVI_ROOT;
+        for p in pos {
+            match nth_child(a, parent, p) {
+                Some(it) => parent = it,
+                None => break,
+            }
+        }
+        if parent != TVI_ROOT {
+            send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, parent);
+            send(a.tree.get(), TVM_ENSUREVISIBLE, 0, parent);
+        }
+    }
+}
+
+/// Открыть файл заново, сохранив выделенный узел (или перейти к концу).
+fn reload(a: &Rc<App>, to_end: bool) {
+    let Some(p) = a.path.borrow().clone() else { return };
+    let keep = match (a.doc(), unsafe { selected_node(a) }) {
+        (Some(doc), Some(n)) => outline::node_offset(&doc.view(), &n),
+        _ => None,
+    };
+    a.after_open.set(match (to_end, keep) {
+        (true, _) => AfterOpen::End,
+        (false, Some(off)) => AfterOpen::Restore(off),
+        _ => AfterOpen::Nothing,
+    });
+    open_path(a, p);
+}
+
+/// Раз в секунду: не изменился ли открытый файл.
+fn on_watch_timer(a: &Rc<App>) {
+    use jview_core::watch::Change;
+    if a.opening.get() || a.search_cancel.borrow().is_some() {
+        return;
+    }
+    if a.reload_after.get().is_some_and(|t| std::time::Instant::now() < t) {
+        return;
+    }
+    let Some(doc) = a.doc() else {
+        // при слежении файл мог исчезнуть на время (ротация лога): ждём, пока появится снова
+        let p = a.path.borrow().clone();
+        if let Some(p) = p.filter(|p| a.watch.get() && p.is_file()) {
+            a.after_open.set(AfterOpen::End);
+            open_path(a, p);
+        }
+        return;
+    };
+    let ch = doc.changed();
+    if ch == Change::Same {
+        return;
+    }
+    if a.watch.get() && ch != Change::Gone {
+        drop(doc);
+        reload(a, ch == Change::Appended);
+    } else if !a.change_noted.get() {
+        a.change_noted.set(true);
+        a.set_status(
+            0,
+            &match ch {
+                Change::Gone => tr!("Файл видалено або він недоступний", "Файл удалён или недоступен", "The file was deleted or is unavailable"),
+                _ => tr!(
+                    "Файл змінився на диску — F5, щоб оновити, Ctrl+L — стежити",
+                    "Файл изменился на диске — F5, чтобы обновить, Ctrl+L — следить",
+                    "The file changed on disk — F5 to reload, Ctrl+L to follow"
+                ),
+            },
+        );
     }
 }
 
@@ -1676,10 +1798,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             open_path(&a, p);
                         }
                     }
-                    CMD_REOPEN => {
-                        let p = a.path.borrow().clone();
-                        if let Some(p) = p {
-                            open_path(&a, p);
+                    CMD_REOPEN => reload(&a, false),
+                    CMD_WATCH => {
+                        a.watch.set(!a.watch.get());
+                        update_enc_menu(&a);
+                        if a.watch.get() {
+                            // сразу показать конец, а если файл уже изменился — обновить
+                            if a.doc().is_some_and(|d| d.changed() != jview_core::watch::Change::Same) {
+                                reload(&a, true);
+                            } else {
+                                reveal_end(&a);
+                            }
+                        } else if a.doc().is_some() {
+                            refresh_status(&a);
                         }
                     }
                     CMD_EXIT => {
@@ -1817,7 +1948,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 0
             }
+            WM_TIMER if wp == TIMER_WATCH => {
+                on_watch_timer(&a);
+                0
+            }
             WM_DESTROY => {
+                KillTimer(hwnd, TIMER_WATCH);
                 stop_search(&a);
                 PostQuitMessage(0);
                 0

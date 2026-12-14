@@ -7,6 +7,7 @@ pub mod index;
 pub mod node;
 pub mod outline;
 pub mod search;
+pub mod watch;
 pub mod xml;
 
 use encoding::{DetectSource, Detected, TextEncoding};
@@ -125,6 +126,8 @@ pub struct Document {
     pub encoding: Detected,
     pub format: Format,
     pub index: Index,
+    /// Состояние исходного файла при открытии (для слежения за изменениями).
+    pub stamp: Option<watch::Stamp>,
 }
 
 impl Document {
@@ -151,6 +154,7 @@ impl Document {
             return Err(OpenError::NotAFile);
         }
         let file_size = meta.len();
+        let stamp = watch::Stamp::of(&file).ok();
         let src = Storage::map(&file)?;
         let bytes = src.bytes();
 
@@ -188,7 +192,7 @@ impl Document {
                     (None, Some(Ok(index))) => {
                         let encoding = Detected { encoding: TextEncoding::Utf8, bom_len: 0, source: DetectSource::ValidUtf8 };
                         let format = if index.xml { Format::Xml } else { Format::Json };
-                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index });
+                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index, stamp });
                     }
                     (None, None) => unreachable!(),
                     (Some(b), _) => encoding::guess_legacy(bytes, b),
@@ -220,7 +224,7 @@ impl Document {
         let data = &storage.bytes()[base..];
         let index = build_index(data, &mut |d, t| progress(Phase::Indexing, d, t)).map_err(|_| OpenError::Cancelled)?;
         let format = if index.xml { Format::Xml } else { Format::Json };
-        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index })
+        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index, stamp })
     }
 
     /// Текст документа в UTF-8 (без BOM).
@@ -230,6 +234,14 @@ impl Document {
 
     pub fn view(&self) -> View<'_> {
         View { data: self.data(), idx: &self.index }
+    }
+
+    /// Изменился ли файл на диске с момента открытия.
+    pub fn changed(&self) -> watch::Change {
+        match &self.stamp {
+            Some(s) => s.check_path(&self.path),
+            None => watch::Change::Same,
+        }
     }
 
     /// true, если в файле несколько значений верхнего уровня (NDJSON / JSON Lines).

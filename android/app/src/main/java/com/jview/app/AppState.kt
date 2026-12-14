@@ -24,6 +24,15 @@ object AppState {
     var name = ""
     var encoding: String? = null
     var busy = false
+    /** Слежение за файлом (как tail -f). */
+    var watch = false
+    /** Файл можно проверять на изменения (не поток и не временная копия). */
+    var watchable = false
+    /** После открытия: -1 — обычное открытие, -2 — к концу, -3 — тихое обновление, иначе смещение узла для выделения. */
+    var afterOpen = -1L
+    /** Время начала открытия и раньше какого момента не переоткрывать автоматически. */
+    var openStarted = 0L
+    var reloadAfter = 0L
     /** Диагностика последнего открытия (видна в «О программе»). */
     val diag = StringBuilder()
     fun diag(line: String) {
