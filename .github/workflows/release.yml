@@ -7,7 +7,7 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: ['Cargo.toml']
+    paths: ['Cargo.toml', '.github/workflows/release.yml']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -60,10 +60,18 @@ jobs:
         run: |
           cargo test --release
           cargo build --release
+      - name: Отложить файлы обычной сборки
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/JView.exe "dist/JView-$TAG-windows.exe"
+          cp target/release/jview-cli.exe "dist/jview-cli-$TAG-windows.exe"
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           toolchain: nightly
           components: rust-src
+          # без кэша: иначе он подменит уже собранную папку target
+          cache: false
       - name: Сборка, совместимая с Windows 7
         id: win7
         continue-on-error: true
@@ -71,15 +79,12 @@ jobs:
       - name: Собрать файлы
         shell: bash
         run: |
-          mkdir dist
-          if [ -f target/x86_64-win7-windows-msvc/release/JView.exe ]; then
+          if [ "${{ steps.win7.outcome }}" = "success" ] && [ -f target/x86_64-win7-windows-msvc/release/JView.exe ]; then
             cp target/x86_64-win7-windows-msvc/release/JView.exe "dist/JView-$TAG-windows.exe"
             echo "Windows-сборка совместима с Windows 7"
           else
-            cp target/release/JView.exe "dist/JView-$TAG-windows.exe"
             echo "::warning::Сборка под Windows 7 не удалась, в релизе версия для Windows 10/11"
           fi
-          cp target/release/jview-cli.exe "dist/jview-cli-$TAG-windows.exe"
           ls -la dist
       - uses: actions/upload-artifact@v4
         with:
