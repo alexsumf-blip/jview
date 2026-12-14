@@ -5,6 +5,12 @@
 
 ## Скачать готовую программу
 
+**Проще всего — страница [Releases](https://github.com/alexsumf-blip/jview/releases):**
+там лежат готовые `JView-…-windows.exe` (Windows 7–11), `JView-…-android.apk`
+и консольная утилита. Скачиваются без входа в GitHub и не удаляются.
+
+### Самые свежие (промежуточные) сборки
+
 Ничего ставить не нужно: GitHub собирает программу сам после каждого изменения.
 
 1. Вкладка **Actions** → последний зелёный запуск **CI**.
@@ -15,6 +21,20 @@
 
    - `JView-android` — APK для Android 5.0 и новее.
 Сборки хранятся 7 дней (потом просто запусти CI заново: Actions → CI → Run workflow).
+
+## Как выпустить новую версию
+
+```
+git tag v0.2.0
+git push origin v0.2.0
+```
+Через ~10 минут на странице Releases появится «JView v0.2.0» со всеми файлами.
+(Или на GitHub: Actions → Release → Run workflow → ввести `v0.2.0`.)
+
+Постоянный ключ подписи APK (чтобы обновления ставились поверх старой версии)
+задаётся в Settings → Secrets and variables → Actions:
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEY_PASSWORD`. Без них APK подписывается временным ключом.
 
 ## Android
 

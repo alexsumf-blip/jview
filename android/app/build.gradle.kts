@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Версию передаёт сборка релиза: -PversionName=0.2.0 -PversionCode=12
+val appVersionName = (project.findProperty("versionName") as String?) ?: "0.1-dev"
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+// Постоянный ключ подписи (из секретов GitHub); без него — отладочный.
+val releaseKeystore = System.getenv("ANDROID_KEYSTORE_FILE")
+
 android {
     namespace = "com.jview.app"
     compileSdk = 35
@@ -11,8 +17,19 @@ android {
         applicationId = "com.jview.app"
         minSdk = 21
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = appVersionCode
+        versionName = appVersionName
+    }
+
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -20,8 +37,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Пока подписываем отладочным ключом, чтобы APK сразу ставился.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
 
