@@ -1,0 +1,202 @@
+//! jview-core — ядро просмотрщика JSON (позже и XML) для огромных файлов.
+
+pub mod encoding;
+pub mod index;
+pub mod node;
+pub mod search;
+
+use encoding::{DetectSource, Detected, TextEncoding};
+use memmap2::Mmap;
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+
+pub use index::{CKind, Index, ParseError};
+pub use node::{Child, ContainerInfo, HitPlace, Location, Span, ValueKind, View};
+pub use search::{Hit, Scope, SearchEnd, SearchOptions};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Проверка/определение кодировки.
+    Detecting,
+    /// Перекодирование во временный UTF-8 файл.
+    Decoding,
+    /// Построение индекса.
+    Indexing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Json,
+    Xml,
+}
+
+#[derive(Default, Clone)]
+pub struct OpenOptions {
+    /// Принудительная кодировка (имя, например "windows-1251").
+    pub encoding: Option<String>,
+    /// Куда писать временный файл при перекодировании (на Android — cacheDir).
+    pub temp_dir: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    Io(std::io::Error),
+    UnknownEncoding(String),
+    XmlNotYetSupported,
+    Cancelled,
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::Io(e) => write!(f, "ошибка чтения файла: {e}"),
+            OpenError::UnknownEncoding(s) => write!(f, "неизвестная кодировка: {s}"),
+            OpenError::XmlNotYetSupported => write!(f, "XML пока не поддерживается"),
+            OpenError::Cancelled => write!(f, "отменено"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+impl From<std::io::Error> for OpenError {
+    fn from(e: std::io::Error) -> Self {
+        OpenError::Io(e)
+    }
+}
+
+enum Storage {
+    Map(Mmap),
+    Empty,
+}
+
+impl Storage {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Storage::Map(m) => m,
+            Storage::Empty => &[],
+        }
+    }
+
+    fn map(f: &File) -> std::io::Result<Storage> {
+        if f.metadata()?.len() == 0 {
+            return Ok(Storage::Empty);
+        }
+        // SAFETY: файл открыт только на чтение; если его изменят снаружи во
+        // время просмотра, мы покажем «мусор», но память не испортим.
+        Ok(Storage::Map(unsafe { Mmap::map(f)? }))
+    }
+}
+
+pub struct Document {
+    storage: Storage,
+    base: usize,
+    pub path: PathBuf,
+    pub file_size: u64,
+    pub encoding: Detected,
+    pub format: Format,
+    pub index: Index,
+}
+
+impl Document {
+    /// Открывает и индексирует файл. `progress(фаза, сделано, всего)` -> false = отмена.
+    pub fn open(
+        path: &Path,
+        opts: &OpenOptions,
+        progress: &mut dyn FnMut(Phase, u64, u64) -> bool,
+    ) -> Result<Document, OpenError> {
+        let file = File::open(path)?;
+        let file_size = file.metadata()?.len();
+        let src = Storage::map(&file)?;
+        let bytes = src.bytes();
+
+        let quick = match &opts.encoding {
+            Some(label) => {
+                let enc = TextEncoding::from_label(label).ok_or_else(|| OpenError::UnknownEncoding(label.clone()))?;
+                // BOM всё равно пропускаем, если он совпадает с выбранной кодировкой
+                let bom_len = match encoding::detect_quick(&bytes[..bytes.len().min(4)]) {
+                    Some(a) if a.source == DetectSource::Bom && a.encoding == enc => a.bom_len,
+                    _ => 0,
+                };
+                Some(Detected { encoding: enc, bom_len, source: DetectSource::Override })
+            }
+            None => encoding::detect_quick(bytes),
+        };
+
+        let detected = match quick {
+            Some(d) => d,
+            None => {
+                // Признаков нет: проверяем UTF-8 в отдельном потоке и одновременно
+                // индексируем, предполагая UTF-8 (так бывает почти всегда).
+                use std::sync::atomic::{AtomicBool, Ordering};
+                let stop = AtomicBool::new(false);
+                let (bad, idx) = std::thread::scope(|s| {
+                    let h = s.spawn(|| encoding::first_invalid_utf8(bytes, &mut |_, _| !stop.load(Ordering::Relaxed)));
+                    let idx = if bytes.first() == Some(&b'<') || bytes.iter().take(64).find(|b| !index::is_ws(**b)) == Some(&b'<') {
+                        None // похоже на XML — индекс JSON не нужен
+                    } else {
+                        let r = index::build(bytes, &mut |d, t| progress(Phase::Indexing, d, t));
+                        if r.is_err() {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                        Some(r)
+                    };
+                    (h.join().unwrap(), idx)
+                });
+                match (bad, idx) {
+                    (_, Some(Err(_))) => return Err(OpenError::Cancelled),
+                    (None, Some(Ok(index))) => {
+                        let encoding = Detected { encoding: TextEncoding::Utf8, bom_len: 0, source: DetectSource::ValidUtf8 };
+                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format: Format::Json, index });
+                    }
+                    (None, None) => return Err(OpenError::XmlNotYetSupported),
+                    (Some(b), _) => encoding::guess_legacy(bytes, b),
+                }
+            }
+        };
+
+        let (storage, base) = if detected.encoding.needs_transcode() {
+            let tmp = match &opts.temp_dir {
+                Some(d) => tempfile::tempfile_in(d)?,
+                None => tempfile::tempfile()?,
+            };
+            {
+                let mut w = BufWriter::with_capacity(4 << 20, &tmp);
+                let ok = encoding::transcode_to_utf8(&bytes[detected.bom_len..], detected.encoding, &mut w, &mut |d, t| {
+                    progress(Phase::Decoding, d, t)
+                })?;
+                if !ok {
+                    return Err(OpenError::Cancelled);
+                }
+                std::io::Write::flush(&mut w)?;
+            }
+            drop(src);
+            (Storage::map(&tmp)?, 0)
+        } else {
+            (src, detected.bom_len)
+        };
+
+        let data = &storage.bytes()[base..];
+        let first = data.iter().find(|b| !index::is_ws(**b)).copied();
+        if first == Some(b'<') {
+            return Err(OpenError::XmlNotYetSupported);
+        }
+        let index = index::build(data, &mut |d, t| progress(Phase::Indexing, d, t)).map_err(|_| OpenError::Cancelled)?;
+        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format: Format::Json, index })
+    }
+
+    /// Текст документа в UTF-8 (без BOM).
+    pub fn data(&self) -> &[u8] {
+        &self.storage.bytes()[self.base..]
+    }
+
+    pub fn view(&self) -> View<'_> {
+        View { data: self.data(), idx: &self.index }
+    }
+
+    /// true, если в файле несколько значений верхнего уровня (NDJSON / JSON Lines).
+    pub fn is_multi_root(&self) -> bool {
+        self.index.root.child_count > 1
+    }
+}
