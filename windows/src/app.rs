@@ -50,6 +50,9 @@ const CMD_REOPEN: u16 = 1002;
 const CMD_EXIT: u16 = 1003;
 const CMD_ASSOC_BASE: u16 = 1400;
 const CMD_ASSOC_SETTINGS: u16 = 1420;
+const CMD_ASSOC_ALL: u16 = 1421;
+const CMD_ASSOC_MENU: u16 = 1422;
+const CMD_ASSOC_REMOVE: u16 = 1423;
 const CMD_COPY_VALUE: u16 = 1010;
 const CMD_COPY_PATH: u16 = 1011;
 const CMD_COPY_KEY: u16 = 1012;
@@ -333,6 +336,18 @@ pub fn run() {
         let ok = exts.iter().all(|e| crate::assoc::register(e, theme::windows_build(), &dj, &dx).is_ok());
         std::process::exit(if ok { 0 } else { 1 });
     }
+    // JView.exe --context-menu — добавить «Открыть в JView» в меню Проводника; --unregister — убрать всё
+    match std::env::args().nth(1).as_deref() {
+        Some("--context-menu") => {
+            i18n::set_lang(effective_lang(&load_settings()));
+            std::process::exit(if crate::assoc::add_context_menu(&context_menu_title()).is_ok() { 0 } else { 1 });
+        }
+        Some("--unregister") => {
+            crate::assoc::unregister_all();
+            std::process::exit(0);
+        }
+        _ => {}
+    }
     unsafe { windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(1, Some(crash_veh)) };
     unsafe {
         let icc = INITCOMMONCONTROLSEX {
@@ -428,6 +443,11 @@ pub fn run() {
             menu_marks: Cell::new(std::ptr::null_mut()),
         });
         i18n::set_lang(effective_lang(&a.settings.borrow()));
+        {
+            // JView.exe перенесли в другую папку — обновить пути в реестре
+            let (dj, dx) = assoc_descriptions();
+            crate::assoc::refresh(&dj, &dx, &context_menu_title());
+        }
         a.split_x.set(a.s(420));
         a.results_h.set(a.s(200));
         APP.with(|x| *x.borrow_mut() = Some(a.clone()));
@@ -700,7 +720,77 @@ fn toggle_assoc(a: &App, ext: &str) {
     }
     let (dj, dx) = assoc_descriptions();
     let build = theme::windows_build();
-    match crate::assoc::register(ext, build, &dj, &dx) {
+    report_assoc(a, ext, build, crate::assoc::register(ext, build, &dj, &dx));
+    unsafe { update_enc_menu(a) };
+}
+
+/// Включить все расширения сразу (если все уже включены — выключить).
+fn assoc_all(a: &App) {
+    let exts = crate::assoc::EXTENSIONS;
+    if exts.iter().all(|e| crate::assoc::is_registered(e)) {
+        for e in exts {
+            crate::assoc::unregister(e);
+        }
+        unsafe { update_enc_menu(a) };
+        return;
+    }
+    let (dj, dx) = assoc_descriptions();
+    let build = theme::windows_build();
+    let r = exts.iter().try_for_each(|e| crate::assoc::register(e, build, &dj, &dx));
+    report_assoc(a, &exts.join(" "), build, r);
+    unsafe { update_enc_menu(a) };
+}
+
+fn context_menu_title() -> String {
+    tr!("Відкрити в JView", "Открыть в JView", "Open in JView")
+}
+
+/// Пункт «Открыть в JView» в контекстном меню Проводника (для любых файлов).
+fn toggle_context_menu(a: &App) {
+    if crate::assoc::has_context_menu() {
+        crate::assoc::remove_context_menu();
+    } else {
+        match crate::assoc::add_context_menu(&context_menu_title()) {
+            Ok(()) => message(
+                a,
+                &if theme::windows_build() >= 22000 {
+                    tr!(
+                        "Готово: клацніть правою кнопкою на будь-якому файлі → «Показати додаткові параметри» → «Відкрити в JView».",
+                        "Готово: щёлкните правой кнопкой по любому файлу → «Показать дополнительные параметры» → «Открыть в JView».",
+                        "Done: right-click any file → “Show more options” → “Open in JView”."
+                    )
+                } else {
+                    tr!(
+                        "Готово: клацніть правою кнопкою на будь-якому файлі → «Відкрити в JView».",
+                        "Готово: щёлкните правой кнопкой по любому файлу → «Открыть в JView».",
+                        "Done: right-click any file → “Open in JView”."
+                    )
+                },
+                MB_ICONINFORMATION,
+            ),
+            Err(e) => message(a, &tr!("Не вдалося додати пункт: {e}", "Не удалось добавить пункт: {e}", "Could not add the menu item: {e}"), MB_ICONERROR),
+        }
+    }
+    unsafe { update_enc_menu(a) };
+}
+
+/// Убрать все регистрации JView (типы файлов, «Открыть с помощью», контекстное меню).
+fn remove_from_windows(a: &App) {
+    let t = wide(&tr!(
+        "Прибрати JView з «Відкрити за допомогою», програм за замовчуванням і контекстного меню Провідника?\n\nСам JView.exe і його налаштування залишаться. Так варто зробити перед видаленням програми.",
+        "Убрать JView из «Открыть с помощью», приложений по умолчанию и контекстного меню Проводника?\n\nСам JView.exe и его настройки останутся. Так стоит сделать перед удалением программы.",
+        "Remove JView from “Open with”, default apps and the Explorer context menu?\n\nJView.exe and its settings stay. Do this before deleting the program."
+    ));
+    let c = wide("JView");
+    if unsafe { MessageBoxW(a.hwnd.get(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) } == IDYES {
+        crate::assoc::unregister_all();
+        unsafe { update_enc_menu(a) };
+    }
+}
+
+/// Сообщить о результате регистрации расширения (или нескольких через пробел).
+fn report_assoc(a: &App, ext: &str, build: u32, r: Result<(), String>) {
+    match r {
         Ok(()) if build < 9200 => message(
             a,
             &tr!(
@@ -723,7 +813,6 @@ fn toggle_assoc(a: &App, ext: &str) {
         }
         Err(e) => message(a, &tr!("Не вдалося зареєструвати JView: {e}", "Не удалось зарегистрировать JView: {e}", "Could not register JView: {e}"), MB_ICONERROR),
     }
-    unsafe { update_enc_menu(a) };
 }
 
 // ---------- настройки: язык и тема ----------
@@ -922,6 +1011,10 @@ unsafe fn build_menu(a: &App) {
         for (i, ext) in crate::assoc::EXTENSIONS.iter().enumerate() {
             add(assoc, CMD_ASSOC_BASE + i as u16, ext);
         }
+        add(assoc, CMD_ASSOC_ALL, &tr!("&Усі ці розширення", "&Все эти расширения", "&All of these extensions"));
+        sep(assoc);
+        add(assoc, CMD_ASSOC_MENU, &tr!("Пункт «Відкрити в JView» у &Провіднику", "Пункт «Открыть в JView» в &Проводнике", "“Open in JView” in &Explorer context menu"));
+        add(assoc, CMD_ASSOC_REMOVE, &tr!("&Прибрати JView з Windows…", "&Убрать JView из Windows…", "&Remove JView from Windows…"));
         if theme::windows_build() >= 9200 {
             sep(assoc);
             add(
@@ -1026,6 +1119,8 @@ unsafe fn update_enc_menu(a: &App) {
         for (i, ext) in crate::assoc::EXTENSIONS.iter().enumerate() {
             CheckMenuItem(a.menu_assoc.get(), (CMD_ASSOC_BASE + i as u16) as u32, ck(crate::assoc::is_registered(ext)));
         }
+        CheckMenuItem(a.menu_assoc.get(), CMD_ASSOC_ALL as u32, ck(crate::assoc::EXTENSIONS.iter().all(|e| crate::assoc::is_registered(e))));
+        CheckMenuItem(a.menu_assoc.get(), CMD_ASSOC_MENU as u32, ck(crate::assoc::has_context_menu()));
         let st = a.settings.borrow();
         CheckMenuItem(a.menu_view.get(), CMD_DECODE_UNICODE as u32, ck(st.decode_unicode));
         CheckMenuItem(a.menu_lang.get(), CMD_LANG_AUTO as u32, ck(st.lang.is_none()));
@@ -2532,6 +2627,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         toggle_assoc(&a, crate::assoc::EXTENSIONS[(id - CMD_ASSOC_BASE) as usize])
                     }
                     CMD_ASSOC_SETTINGS => crate::assoc::open_settings(),
+                    CMD_ASSOC_ALL => assoc_all(&a),
+                    CMD_ASSOC_MENU => toggle_context_menu(&a),
+                    CMD_ASSOC_REMOVE => remove_from_windows(&a),
                     CMD_LANG_AUTO => set_language(&a, None),
                     _ if (CMD_LANG_BASE..CMD_LANG_BASE + Lang::ALL.len() as u16).contains(&id) => {
                         set_language(&a, Some(Lang::ALL[(id - CMD_LANG_BASE) as usize]))

@@ -5,6 +5,7 @@
     <item android:id="@+id/action_recent" android:title="@string/recent_files" android:showAsAction="never" />
     <item android:id="@+id/action_save" android:title="@string/menu_save" android:showAsAction="never" />
     <item android:id="@+id/action_save_node" android:title="@string/menu_save_node" android:showAsAction="never" />
+    <item android:id="@+id/action_share" android:title="@string/menu_share" android:showAsAction="never" />
     <item android:id="@+id/action_stats" android:title="@string/menu_stats" android:showAsAction="never" />
     <item android:id="@+id/action_back" android:title="@string/menu_back" android:showAsAction="never" />
     <item android:id="@+id/action_forward" android:title="@string/menu_forward" android:showAsAction="never" />

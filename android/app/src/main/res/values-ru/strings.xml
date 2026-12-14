@@ -125,4 +125,13 @@
     <string name="cannot_bookmark">Закладку можно поставить только на значение в сохранённом файле</string>
     <string name="nothing_back">Назад некуда</string>
     <string name="nothing_forward">Дальше некуда</string>
+    <string name="menu_share">Поделиться…</string>
+    <string name="share_title">Поделиться</string>
+    <string name="share_file">Файл целиком</string>
+    <string name="share_node_text">Выбранный узел текстом</string>
+    <string name="share_node_file">Выбранный узел файлом</string>
+    <string name="share_open_with">Открыть в другой программе</string>
+    <string name="share_preparing">Подготовка… %1$d%%</string>
+    <string name="share_failed">Не удалось поделиться: %1$s</string>
+    <string name="no_app_for_share">Нет программы, которая примет этот файл</string>
 </resources>

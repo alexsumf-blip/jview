@@ -141,6 +141,76 @@ pub fn unregister(ext: &str) {
     notify();
 }
 
+const MENU_KEY: &str = r"Software\Classes\*\shell\JView";
+
+/// Есть ли пункт «Открыть в JView» в контекстном меню Проводника.
+pub fn has_context_menu() -> bool {
+    get_str(&format!(r"{MENU_KEY}\command"), "").is_some()
+}
+
+/// Добавить пункт «Открыть в JView» в контекстное меню всех файлов.
+/// В Windows 11 он находится в «Показать дополнительные параметры» (Shift+F10).
+pub fn add_context_menu(title: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.display().to_string();
+    set_str(MENU_KEY, "", title)?;
+    set_str(MENU_KEY, "MUIVerb", title)?;
+    set_str(MENU_KEY, "Icon", &format!("\"{exe}\",0"))?;
+    set_str(&format!(r"{MENU_KEY}\command"), "", &format!("\"{exe}\" \"%1\""))?;
+    notify();
+    Ok(())
+}
+
+/// Убрать пункт из контекстного меню.
+pub fn remove_context_menu() {
+    delete_tree(MENU_KEY);
+    notify();
+}
+
+fn delete_tree(path: &str) {
+    unsafe {
+        let p = wide(path);
+        RegDeleteTreeW(HKEY_CURRENT_USER, p.as_ptr());
+        RegDeleteKeyW(HKEY_CURRENT_USER, p.as_ptr());
+    }
+}
+
+/// Путь к программе, записанный в реестре (чтобы заметить, что JView.exe перенесли).
+fn registered_command() -> Option<String> {
+    get_str(r"Software\Classes\JView.json\shell\open\command", "")
+        .or_else(|| get_str(&format!(r"{MENU_KEY}\command"), ""))
+}
+
+/// Если JView.exe перенесли в другую папку, обновить пути в реестре.
+/// Ничего не делает, если JView ни для чего не зарегистрирован.
+pub fn refresh(desc_json: &str, desc_xml: &str, menu_title: &str) {
+    let Some(cmd) = registered_command() else { return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    if cmd == format!("\"{}\" \"%1\"", exe.display()) {
+        return;
+    }
+    if EXTENSIONS.iter().any(|e| is_registered(e)) {
+        let _ = register_app(desc_json, desc_xml);
+    }
+    if has_context_menu() {
+        let _ = add_context_menu(menu_title);
+    }
+    notify();
+}
+
+/// Убрать все следы JView из реестра (для удаления программы).
+pub fn unregister_all() {
+    for ext in EXTENSIONS {
+        unregister(ext);
+    }
+    delete_tree(MENU_KEY);
+    delete_tree(r"Software\Classes\JView.json");
+    delete_tree(r"Software\Classes\JView.xml");
+    delete_tree(r"Software\Classes\Applications\JView.exe");
+    delete_tree(r"Software\JView\Capabilities");
+    delete_value(r"Software\RegisteredApplications", "JView");
+    notify();
+}
+
 /// Открыть «Приложения по умолчанию» (Windows 11 — сразу страницу JView).
 pub fn open_settings() {
     unsafe {
