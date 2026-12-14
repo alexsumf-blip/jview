@@ -75,4 +75,34 @@ adb shell am force-stop $PKG
 adb shell "am start -a android.intent.action.SEND -t application/json -n $PKG/.MainActivity --eu android.intent.extra.STREAM file://$FILE" > /dev/null
 expect_text "Поделиться файлом" "users"
 
+# Маленький файл (две строки в дереве) — строки должны быть ВИДНЫ, а не под заголовком
+# (на Android 15 окно по умолчанию растягивается под верхнюю панель).
+echo '{"items":[{"id":"a1","status":"fixed"},{"id":"b2","status":"cand"}]}' > /tmp/small.json
+adb push /tmp/small.json /data/local/tmp/small.json > /dev/null
+adb shell "cat /data/local/tmp/small.json | run-as $PKG sh -c 'cat > files/small.json'"
+adb shell am force-stop $PKG
+adb shell am start -W -a android.intent.action.VIEW -t application/json -n $PKG/.MainActivity -d file:///data/data/$PKG/files/small.json > /dev/null
+sleep 6
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+adb shell cat /sdcard/ui.xml > /tmp/ui.xml
+if python3 - /tmp/ui.xml <<'PY'
+import re, sys
+xml = open(sys.argv[1], encoding="utf-8").read()
+def bounds(attr_re):
+    m = re.search(r'<node[^>]*' + attr_re + r'[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+    return tuple(map(int, m.groups())) if m else None
+bar = bounds(r'resource-id="android:id/action_bar"')
+row = bounds(r'text="items: \[2\]"')
+print("панель:", bar, "строка items:", row)
+ok = row is not None and (bar is None or row[1] >= bar[3])
+sys.exit(0 if ok else 1)
+PY
+then
+  echo "ПРОВЕРКА OK: маленький файл виден под заголовком"
+else
+  echo "ПРОВЕРКА НЕ ПРОЙДЕНА: строки маленького файла не видны (под заголовком?)"
+  adb exec-out screencap -p > "$OUT/../check-failed-small-file.png" || true
+  CHECK_FAIL=1
+fi
+
 exit $CHECK_FAIL
