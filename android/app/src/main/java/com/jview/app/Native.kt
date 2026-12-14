@@ -56,4 +56,14 @@ object Native {
 
     /** Путь узла, значение которого начинается в offset (пустая строка — нет такого). */
     @JvmStatic external fun pathAt(h: Long, offset: Long): String
+
+    /** Таблица для узла (null — весь документ NDJSON): число строк или -1. */
+    @JvmStatic external fun tableOpen(h: Long, node: LongArray?): Long
+    /** Заголовки колонок через \t. */
+    @JvmStatic external fun tableColumns(h: Long): String
+    /** Строки [first, first+n): ячейки через \t, строки через \n. */
+    @JvmStatic external fun tableRows(h: Long, first: Long, n: Int, maxChars: Int): String
+    @JvmStatic external fun tableRowOffset(h: Long, i: Long): Long
+    /** CSV в fd (владение переходит к ядру). sep — код разделителя. 0 — готово, 1 — отменено. */
+    @JvmStatic external fun tableCsv(h: Long, fd: Int, sep: Int, bom: Boolean, listener: Progress?): Int
 }

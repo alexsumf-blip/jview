@@ -10,6 +10,7 @@
     <item android:id="@+id/action_forward" android:title="@string/menu_forward" android:showAsAction="never" />
     <item android:id="@+id/action_bookmark" android:title="@string/menu_bookmark" android:showAsAction="never" />
     <item android:id="@+id/action_bookmarks" android:title="@string/menu_bookmarks" android:showAsAction="never" />
+    <item android:id="@+id/action_table" android:title="@string/menu_table" android:showAsAction="never" />
     <item android:id="@+id/action_encoding" android:title="@string/menu_encoding" android:showAsAction="never" />
     <item android:id="@+id/action_copy_path" android:title="@string/menu_copy_path" android:showAsAction="never" />
     <item android:id="@+id/action_collapse" android:title="@string/menu_collapse" android:showAsAction="never" />

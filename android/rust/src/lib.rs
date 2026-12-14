@@ -21,6 +21,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 struct Session {
     doc: Document,
     hits: Mutex<Vec<search::Hit>>,
+    /// Открытая таблица (окно «Таблица»).
+    table: Mutex<Option<jview_core::table::Table>>,
 }
 
 static SESSIONS: LazyLock<Mutex<HashMap<i64, Arc<Session>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -214,7 +216,7 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
     match r {
         Ok(doc) => {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            SESSIONS.lock().unwrap().insert(id, Arc::new(Session { doc, hits: Mutex::new(Vec::new()) }));
+            SESSIONS.lock().unwrap().insert(id, Arc::new(Session { doc, hits: Mutex::new(Vec::new()), table: Mutex::new(None) }));
             id
         }
         Err(e) => {
@@ -510,4 +512,82 @@ pub extern "system" fn Java_com_jview_app_Native_pathAt<'l>(mut env: JNIEnv<'l>,
         .map(|s| jview_core::nav::path_at(&s.doc.view(), offset as u64))
         .unwrap_or_default();
     ret_str(&mut env, &t)
+}
+
+// ---------- таблица ----------
+
+/// Подготовить таблицу для узла (node = null — весь документ NDJSON).
+/// Возвращает число строк или -1, если узел не похож на таблицу.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableOpen<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, node: JLongArray<'l>) -> jlong {
+    let Some(s) = session(h) else { return -1 };
+    let v = s.doc.view();
+    let raw = read_longs(&mut env, &node);
+    let t = match decode(&v, &raw) {
+        Some(n) => jview_core::table::Table::for_node(&v, &n),
+        None => jview_core::table::Table::for_document(&v),
+    };
+    let rows = t.as_ref().map_or(-1, |t| t.rows() as jlong);
+    *s.table.lock().unwrap() = t;
+    rows
+}
+
+/// Заголовки колонок через \t.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableColumns<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong) -> jstring {
+    let t = session(h)
+        .and_then(|s| s.table.lock().unwrap().as_ref().map(|t| t.columns.iter().map(|c| c.name.replace(['\t', '\n'], " ")).collect::<Vec<_>>().join("\t")))
+        .unwrap_or_default();
+    ret_str(&mut env, &t)
+}
+
+/// Строки [first, first+n): ячейки через \t, строки через \n.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableRows<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, first: jlong, n: jint, max_chars: jint) -> jstring {
+    let t = session(h)
+        .and_then(|s| {
+            let g = s.table.lock().unwrap();
+            let t = g.as_ref()?;
+            let v = s.doc.view();
+            let rows = t.row_children(&v, first.max(0) as u64, n.max(0) as usize);
+            Some(
+                rows.iter()
+                    .map(|r| t.cells(&v, r, max_chars.max(1) as usize).iter().map(|c| c.replace(['\t', '\n', '\r'], " ")).collect::<Vec<_>>().join("\t"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        })
+        .unwrap_or_default();
+    ret_str(&mut env, &t)
+}
+
+/// Смещение строки в документе (чтобы показать её в дереве); -1 — нет.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableRowOffset<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, i: jlong) -> jlong {
+    session(h)
+        .and_then(|s| {
+            let g = s.table.lock().unwrap();
+            g.as_ref()?.row_offset(&s.doc.view(), i.max(0) as u64).map(|o| o as jlong)
+        })
+        .unwrap_or(-1)
+}
+
+/// Выгрузить таблицу в CSV в fd (владение переходит к нам). sep — код символа
+/// разделителя, bom — с UTF-8 BOM (для Excel). 0 — готово, 1 — отменено; ошибка — исключение.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_tableCsv<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, fd: jint, sep: jint, bom: jni::sys::jboolean, listener: JObject<'l>) -> jint {
+    // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    let Some(s) = session(h) else { return 1 };
+    let Some(t) = s.table.lock().unwrap().clone() else { return 1 };
+    let v = s.doc.view();
+    let r = t.export_csv(&v, sep as u8, bom != 0, &mut file, &mut |d, tot| call_progress(&mut env, &listener, 7, d, tot));
+    match r {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(e) => {
+            throw(&mut env, &e.to_string());
+            1
+        }
+    }
 }

@@ -2,6 +2,8 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::theme::{self, dark};
+
+mod tablewin;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
@@ -65,6 +67,7 @@ const CMD_BACK: u16 = 1061;
 const CMD_FORWARD: u16 = 1062;
 const CMD_BM_CLEAR: u16 = 1063;
 const CMD_BM_BASE: u16 = 1500;
+const CMD_TABLE: u16 = 1070;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -423,6 +426,7 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'D' as u16, cmd: CMD_BM_TOGGLE },
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_LEFT, cmd: CMD_BACK },
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_RIGHT, cmd: CMD_FORWARD },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'T' as u16, cmd: CMD_TABLE },
         ];
         let haccel = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
@@ -897,6 +901,8 @@ unsafe fn build_menu(a: &App) {
         sep(view);
         add(view, CMD_STATS, &tr!("&Статистика файлу\tCtrl+I", "&Статистика файла\tCtrl+I", "File &statistics\tCtrl+I"));
         sep(view);
+        add(view, CMD_TABLE, &tr!("&Таблиця (і експорт у CSV)…\tCtrl+T", "&Таблица (и экспорт в CSV)…\tCtrl+T", "&Table (and CSV export)…\tCtrl+T"));
+        sep(view);
         let lang = CreatePopupMenu();
         add(lang, CMD_LANG_AUTO, &tr!("Як у системі", "Как в системе", "System default"));
         sep(lang);
@@ -1113,6 +1119,7 @@ fn open_path(a: &Rc<App>, path: PathBuf) {
 }
 
 fn clear_document(a: &App) {
+    tablewin::close_table();
     *a.doc.borrow_mut() = None;
     unsafe {
         send(a.tree.get(), TVM_DELETEITEM, 0, TVI_ROOT);
@@ -1459,6 +1466,7 @@ unsafe fn tree_context_menu(a: &App) {
             (CMD_COPY_KEY, tr!("Копіювати ключ", "Копировать ключ", "Copy key")),
             (CMD_SAVE_NODE, tr!("Зберегти вузол у файл…", "Сохранить узел в файл…", "Save node to file…")),
             (CMD_BM_TOGGLE, tr!("Закладка (додати / прибрати)", "Закладка (добавить / убрать)", "Bookmark (add / remove)")),
+            (CMD_TABLE, tr!("Показати таблицею…", "Показать таблицей…", "Show as table…")),
         ] {
             let w = wide(&t);
             AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
@@ -2156,6 +2164,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     CMD_FORWARD => go_history(&a, true),
                     CMD_BM_CLEAR => clear_bookmarks(&a),
                     _ if (CMD_BM_BASE..CMD_BM_BASE + nav::MARKS_MAX as u16).contains(&id) => goto_bookmark(&a, (id - CMD_BM_BASE) as usize),
+                    CMD_TABLE => tablewin::open_table(&a),
                     CMD_NEXT => step_result(&a, 1),
                     CMD_PREV => step_result(&a, -1),
                     CMD_GOTO_ERROR => {

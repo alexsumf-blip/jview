@@ -43,6 +43,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_OPEN = 1
         private const val REQ_SAVE = 2
+        private const val REQ_CSV = 3
         private const val MAX_HITS = 1_000_000
         private const val VALUE_MAX = 256 * 1024
         private const val COPY_MAX = 512 * 1024
@@ -246,6 +247,7 @@ class MainActivity : Activity() {
             R.id.action_bookmarks -> showBookmarks()
             R.id.action_back -> goHistory(-1)
             R.id.action_forward -> goHistory(1)
+            R.id.action_table -> showTable()
             R.id.action_copy_path -> S.selected?.let { copy(Native.path(S.handle, it.node), getString(R.string.path_copied)) }
             R.id.action_collapse -> collapseAll()
             R.id.action_goto_error -> gotoError()
@@ -284,6 +286,11 @@ class MainActivity : Activity() {
         if (requestCode == REQ_SAVE) {
             val uri = data?.data
             if (resultCode == RESULT_OK && uri != null) saveTo(uri)
+            return
+        }
+        if (requestCode == REQ_CSV) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) writeCsv(uri)
             return
         }
         if (requestCode == REQ_OPEN && resultCode == RESULT_OK) {
@@ -827,6 +834,151 @@ class MainActivity : Activity() {
         }
         S.historyPos = p
         reveal(S.history[p])
+    }
+
+    // ---------------- таблица ----------------
+
+    private var csvSep = ';'.code
+
+    /** Таблица для выбранного узла (или для всех строк NDJSON). */
+    private fun showTable() {
+        if (S.handle == 0L) {
+            toast(getString(R.string.open_first))
+            return
+        }
+        val h = S.handle
+        val rows = Native.tableOpen(h, S.selected?.node)
+        if (rows < 0) {
+            AlertDialog.Builder(this).setTitle(R.string.table_title).setMessage(R.string.table_not_applicable).setPositiveButton(R.string.ok, null).show()
+            return
+        }
+        val cols = Native.tableColumns(h).split('\t')
+        val cache = HashMap<Long, List<String>>()
+        fun rowCells(i: Long): List<String> {
+            cache[i]?.let { return it }
+            if (cache.size > 3000) cache.clear()
+            val block = (i / 50) * 50
+            val text = Native.tableRows(h, block, 50, 60)
+            text.split('\n').forEachIndexed { k, line -> cache[block + k] = line.split('\t') }
+            return cache[i] ?: emptyList()
+        }
+        // ширина колонки в символах — по заголовку и первым строкам
+        val widths = IntArray(cols.size) { minOf(maxOf(cols[it].length, 3), 30) }
+        for (r in 0 until minOf(rows, 50L)) {
+            rowCells(r).forEachIndexed { k, c -> if (k < widths.size) widths[k] = minOf(maxOf(widths[k], c.length), 30) }
+        }
+        fun line(cells: List<String>): String {
+            val sb = StringBuilder()
+            for (k in widths.indices) {
+                val c = cells.getOrElse(k) { "" }
+                val t = if (c.length > widths[k]) c.substring(0, widths[k] - 1) + "…" else c
+                sb.append(t.padEnd(widths[k])).append(" │ ")
+            }
+            return sb.toString()
+        }
+        val pad = (8 * resources.displayMetrics.density).toInt()
+        val probe = TextView(this).apply { typeface = Typeface.MONOSPACE; textSize = 12f }
+        val charW = probe.paint.measureText("M")
+        val totalW = ((widths.sum() + widths.size * 3) * charW).toInt() + pad * 2
+        val header = TextView(this).apply {
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textSize = 12f
+            setPadding(pad, pad, pad, pad)
+            text = line(cols)
+            maxLines = 1
+        }
+        val list = ListView(this)
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+        list.adapter = object : BaseAdapter() {
+            override fun getCount() = minOf(rows, Int.MAX_VALUE.toLong()).toInt()
+            override fun getItem(position: Int): Any = position
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = (convertView as? TextView) ?: TextView(this@MainActivity).apply {
+                    typeface = Typeface.MONOSPACE
+                    textSize = 12f
+                    maxLines = 1
+                    setPadding(pad, pad / 2, pad, pad / 2)
+                }
+                tv.text = line(rowCells(position.toLong()))
+                return tv
+            }
+        }
+        list.setOnItemClickListener { _, _, pos, _ ->
+            val off = Native.tableRowOffset(h, pos.toLong())
+            dialogHolder[0]?.dismiss()
+            if (off >= 0 && h == S.handle) reveal(off)
+        }
+        val column = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(header, android.widget.LinearLayout.LayoutParams(totalW, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(list, android.widget.LinearLayout.LayoutParams(totalW, (resources.displayMetrics.heightPixels * 0.6).toInt()))
+        }
+        val hs = android.widget.HorizontalScrollView(this).apply { addView(column) }
+        dialogHolder[0] = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.table_rows, rows, cols.size))
+            .setView(hs)
+            .setPositiveButton(R.string.csv_export) { _, _ -> chooseCsv() }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    private fun chooseCsv() {
+        val names = arrayOf(getString(R.string.csv_excel), getString(R.string.csv_comma))
+        AlertDialog.Builder(this)
+            .setTitle(R.string.csv_export)
+            .setItems(names) { _, which ->
+                csvSep = if (which == 0) ';'.code else ','.code
+                val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/csv"
+                    putExtra(Intent.EXTRA_TITLE, S.name.substringBeforeLast('.') + ".csv")
+                }
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(i, REQ_CSV)
+                } catch (e: Exception) {
+                    toast(getString(R.string.no_file_picker, e.message ?: ""))
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun writeCsv(uri: Uri) {
+        val h = S.handle
+        if (h == 0L) return
+        val pfd = try {
+            contentResolver.openFileDescriptor(uri, "wt")
+        } catch (_: Exception) {
+            null
+        } ?: try {
+            contentResolver.openFileDescriptor(uri, "w")
+        } catch (e: Exception) {
+            toast(getString(R.string.csv_failed, e.message ?: ""))
+            null
+        } ?: return
+        val fd = pfd.detachFd()
+        val sep = csvSep
+        val name = displayName(uri)
+        showProgress(0)
+        S.exec.execute {
+            var err: String? = null
+            try {
+                Native.tableCsv(h, fd, sep, sep == ';'.code, Progress { _, d, t ->
+                    ui.post { current?.let { a -> if (t > 0) a.showProgress((d * 1000 / t).toInt()) } }
+                    true
+                })
+            } catch (e: Throwable) {
+                err = e.message ?: e.toString()
+            }
+            ui.post {
+                current?.let { a ->
+                    a.hideProgress()
+                    if (err == null) a.toast(a.getString(R.string.csv_saved, name)) else a.toast(a.getString(R.string.csv_failed, err))
+                }
+            }
+        }
     }
 
     // ---------------- поиск ----------------

@@ -11,6 +11,7 @@ pub mod outline;
 pub mod query;
 pub mod search;
 pub mod stats;
+pub mod table;
 pub mod xml;
 
 use encoding::{DetectSource, Detected, TextEncoding};
