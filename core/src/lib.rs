@@ -55,6 +55,8 @@ pub enum OpenError {
     Io(std::io::Error),
     UnknownEncoding(String),
     XmlNotYetSupported,
+    /// Не обычный файл (канал/поток): размер неизвестен, отобразить в память нельзя.
+    NotAFile,
     Cancelled,
 }
 
@@ -64,6 +66,7 @@ impl std::fmt::Display for OpenError {
             OpenError::Io(e) => write!(f, "ошибка чтения файла: {e}"),
             OpenError::UnknownEncoding(s) => write!(f, "неизвестная кодировка: {s}"),
             OpenError::XmlNotYetSupported => write!(f, "XML пока не поддерживается"),
+            OpenError::NotAFile => write!(f, "это поток данных, а не файл — сначала сохраните его в файл"),
             OpenError::Cancelled => write!(f, "отменено"),
         }
     }
@@ -129,7 +132,11 @@ impl Document {
         opts: &OpenOptions,
         progress: &mut dyn FnMut(Phase, u64, u64) -> bool,
     ) -> Result<Document, OpenError> {
-        let file_size = file.metadata()?.len();
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(OpenError::NotAFile);
+        }
+        let file_size = meta.len();
         let src = Storage::map(&file)?;
         let bytes = src.bytes();
 

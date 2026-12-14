@@ -49,3 +49,30 @@ adb shell cmd uimode night yes
 start --es search Odesa --ei scope 2
 shot android-dark.png 8
 adb shell cmd uimode night no
+
+# ---- Проверки поведения (не скриншоты для README) ----
+CHECK_FAIL=0
+expect_text() {  # expect_text "описание" "строка, которая должна быть на экране"
+  sleep 6
+  adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null || true
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+  if adb shell cat /sdcard/ui.xml | grep -q "$2"; then
+    echo "ПРОВЕРКА OK: $1"
+  else
+    echo "ПРОВЕРКА НЕ ПРОЙДЕНА: $1 (на экране нет «$2»)"
+    adb exec-out screencap -p > "$OUT/../check-failed-$(echo "$1" | tr -c 'a-zA-Z0-9' '_').png" || true
+    CHECK_FAIL=1
+  fi
+}
+
+# «Поделиться» текстом (JSON прислали сообщением)
+adb shell am force-stop $PKG
+adb shell "am start -a android.intent.action.SEND -t text/plain -n $PKG/.MainActivity --es android.intent.extra.TEXT '{\"shared_key\":[1,2,3]}'" > /dev/null
+expect_text "Поделиться текстом" "shared_key"
+
+# «Поделиться» файлом через content:// (поток из чужого приложения)
+adb shell am force-stop $PKG
+adb shell "am start -a android.intent.action.SEND -t application/json -n $PKG/.MainActivity --eu android.intent.extra.STREAM file://$FILE" > /dev/null
+expect_text "Поделиться файлом" "users"
+
+exit $CHECK_FAIL

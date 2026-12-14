@@ -745,7 +745,10 @@ fn on_open_done(a: &Rc<App>) {
                 info = format!("{info}, {} строк", doc.index.root.child_count);
             }
             a.set_status(4, &info);
-            if let Some(e) = &doc.index.error {
+            if doc.file_size == 0 || doc.index.root.child_count == 0 {
+                a.set_status(0, "Файл пустой — в нём нет данных");
+                message(a, &format!("Файл пустой — в нём нет данных:\n{}", path.display()), MB_ICONINFORMATION);
+            } else if let Some(e) = &doc.index.error {
                 a.set_status(0, &format!("Ошибка в позиции {}: {} (показано до неё)", e.offset, e.message));
             } else {
                 a.set_status(0, &format!("Открыт: {}", path.display()));

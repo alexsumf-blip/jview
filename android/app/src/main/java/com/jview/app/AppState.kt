@@ -24,6 +24,8 @@ object AppState {
     var name = ""
     var encoding: String? = null
     var busy = false
+    /** Имя для текста, полученного через «Поделиться». */
+    var pendingTextName: String? = null
 
     var size = 0L
     var encodingName = ""

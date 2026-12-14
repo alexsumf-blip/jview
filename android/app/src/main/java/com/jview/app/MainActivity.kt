@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -152,12 +153,18 @@ class MainActivity : Activity() {
     private fun handleIntent(i: Intent?) {
         if (i == null) return
         if (handleDebugExtras(i)) return
-        val uri: Uri? = when (i.action) {
-            Intent.ACTION_VIEW -> i.data
-            Intent.ACTION_SEND -> i.getParcelableExtra(Intent.EXTRA_STREAM)
-            else -> null
+        when (i.action) {
+            Intent.ACTION_VIEW -> i.data?.let { openUri(it) } ?: toast("Приложение не передало файл")
+            Intent.ACTION_SEND -> {
+                val stream: Uri? = i.getParcelableExtra(Intent.EXTRA_STREAM)
+                val text = i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                when {
+                    stream != null -> openUri(stream)
+                    !text.isNullOrBlank() -> openText(text, i.getStringExtra(Intent.EXTRA_SUBJECT))
+                    else -> toast("Приложение не передало ни файла, ни текста")
+                }
+            }
         }
-        if (uri != null) openUri(uri)
     }
 
     /**
@@ -263,14 +270,18 @@ class MainActivity : Activity() {
             toast("Подождите, идёт открытие")
             return
         }
-        val name = displayName(uri)
-        val fd = try {
-            contentResolver.openFileDescriptor(uri, "r")?.detachFd()
+        val name = S.pendingTextName?.also { S.pendingTextName = null } ?: displayName(uri)
+        val pfd = try {
+            contentResolver.openFileDescriptor(uri, "r")
         } catch (e: Exception) {
             toast("Не удалось открыть: ${e.message}")
             removeRecent(uri)
             null
         } ?: return
+        // statSize < 0 — это поток (так часто отдают файлы мессенджеры и почта)
+        val isStream = pfd.statSize < 0
+        // временные копии (поток, текст) в «Недавние» не попадают
+        val remember = !isStream && !(uri.scheme == "file" && (uri.path ?: "").startsWith(cacheDir.absolutePath))
 
         closeDocument()
         S.busy = true
@@ -283,11 +294,12 @@ class MainActivity : Activity() {
         val temp = cacheDir.absolutePath
         S.exec.execute {
             try {
+                val fd = if (isStream) copyToCache(pfd) else pfd.detachFd()
                 val h = Native.open(fd, name, temp, encoding, Progress { ph, d, t ->
                     ui.post { current?.onOpenProgress(ph, d, t) }
                     true
                 })
-                ui.post { onOpened(h, uri, name) }
+                ui.post { onOpened(h, if (remember) uri else null, name) }
             } catch (e: Throwable) {
                 ui.post {
                     S.busy = false
@@ -297,7 +309,47 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Копирует поток во временный файл (в фоне) и возвращает его дескриптор. */
+    private fun copyToCache(pfd: ParcelFileDescriptor): Int {
+        val dir = java.io.File(cacheDir, "incoming").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() } // старая копия больше не нужна (открытый файл останется доступен)
+        val tmp = java.io.File(dir, "file-${System.currentTimeMillis()}")
+        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(1 shl 20)
+                var total = 0L
+                var lastShown = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    total += n
+                    if (total - lastShown >= (8L shl 20)) {
+                        lastShown = total
+                        val t = total
+                        ui.post { current?.onOpenProgress(4, t, 0) }
+                    }
+                }
+            }
+        }
+        return ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).detachFd()
+    }
+
+    /** «Поделиться» текстом (JSON прислали сообщением): сохраняем во временный файл и открываем. */
+    private fun openText(text: String, subject: String?) {
+        val dir = java.io.File(cacheDir, "incoming").apply { mkdirs() }
+        val f = java.io.File(dir, "text-${System.currentTimeMillis()}.json")
+        f.writeText(text)
+        S.pendingTextName = subject?.takeIf { it.isNotBlank() } ?: "Текст из «Поделиться»"
+        openUri(Uri.fromFile(f))
+    }
+
     private fun onOpenProgress(phase: Int, done: Long, total: Long) {
+        if (phase == 4) {
+            progress.visibility = View.VISIBLE
+            status.text = "Получение файла… ${humanSize(done)}"
+            return
+        }
         val what = when (phase) {
             0 -> "Проверка кодировки"
             1 -> "Перекодирование"
@@ -315,7 +367,7 @@ class MainActivity : Activity() {
         refreshAll()
     }
 
-    private fun onOpened(h: Long, uri: Uri, name: String) {
+    private fun onOpened(h: Long, uri: Uri?, name: String) {
         S.busy = false
         S.handle = h
         val info = JSONObject(Native.info(h))
@@ -327,13 +379,18 @@ class MainActivity : Activity() {
         S.clearTree()
         S.roots.addAll(S.parseItems(Native.top(h), 0))
         S.visible.addAll(S.roots)
-        addRecent(uri, name)
+        if (uri != null) addRecent(uri, name)
         val a = current ?: return
         a.hideProgress()
         if (S.roots.size == 1 && S.roots[0].hasKids) {
             S.expandAt(0)
         }
         if (S.visible.isNotEmpty()) a.select(0)
+        if (S.roots.isEmpty()) {
+            AlertDialog.Builder(a).setTitle(name)
+                .setMessage(if (S.size == 0L) "Файл пустой — в нём нет данных." else "В файле не найдено ни одного значения JSON.")
+                .setPositiveButton("OK", null).show()
+        }
         S.error?.let { a.toast("Файл повреждён: $it. Показано до места ошибки.") }
         a.refreshAll()
         a.runPendingScenario()
