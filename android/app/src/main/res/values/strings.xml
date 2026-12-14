@@ -89,4 +89,7 @@
     <string name="save_busy">Please wait, saving is in progress</string>
     <string name="select_node_first">Select a node in the tree</string>
     <string name="save_to_file">Save…</string>
+    <string name="menu_stats">File statistics</string>
+    <string name="stats_progress">Statistics… %1$d%%</string>
+    <string name="stats_title">Statistics: %1$s</string>
 </resources>

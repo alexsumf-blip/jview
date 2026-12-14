@@ -50,6 +50,8 @@ object AppState {
     var saveNode: LongArray? = null
     var saveMode = 0
 
+    var statsRunning = false
+
     var searchGen = 0
     var searchCancel: AtomicBoolean? = null
     var searchRunning = false

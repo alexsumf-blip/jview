@@ -89,4 +89,7 @@
     <string name="save_busy">Зачекайте, триває збереження</string>
     <string name="select_node_first">Виберіть вузол у дереві</string>
     <string name="save_to_file">Зберегти…</string>
+    <string name="menu_stats">Статистика файлу</string>
+    <string name="stats_progress">Статистика… %1$d%%</string>
+    <string name="stats_title">Статистика: %1$s</string>
 </resources>

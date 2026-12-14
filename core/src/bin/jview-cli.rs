@@ -4,6 +4,7 @@
 //!   jview-cli find FILE ТЕКСТ [-i] [-r] [-w] [--keys|--values] [--max N]
 //!   jview-cli gen FILE МЕГАБАЙТ [records|tiny|ndjson|xml]
 //!   jview-cli save FILE ВЫХОД [pretty|min|asis] [ПУТЬ 0/5/2]
+//!   jview-cli stats FILE
 
 use jview_core::*;
 use jview_core::tr;
@@ -184,6 +185,14 @@ fn main() {
             let secs = t.elapsed().as_secs_f64();
             eprintln!("{}", tr!("збережено за {secs:.2} с", "сохранено за {secs:.2} с", "saved in {secs:.2} s"));
         }
+        Some("stats") => {
+            let doc = open(&a[2], enc);
+            let t = Instant::now();
+            let st = jview_core::stats::compute(&doc.view(), &mut |_, _| true).unwrap();
+            print!("{}", jview_core::stats::report(&st));
+            let secs = t.elapsed().as_secs_f64();
+            eprintln!("{}", tr!("пораховано за {secs:.2} с", "посчитано за {secs:.2} с", "computed in {secs:.2} s"));
+        }
         Some("gen") => generate(&a[2], a[3].parse().unwrap(), a.get(4).map(|s| s.as_str()).unwrap_or("records")),
         Some("--version") | Some("-V") | Some("version") => println!("jview-cli {}", jview_core::version()),
         _ => {
@@ -191,9 +200,9 @@ fn main() {
             eprintln!(
                 "{}",
                 tr!(
-                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВИХІД [pretty|min|asis] [ШЛЯХ 0/5/2]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВЫХОД [pretty|min|asis] [ПУТЬ 0/5/2]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli save FILE OUT [pretty|min|asis] [PATH 0/5/2]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
+                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВИХІД [pretty|min|asis] [ШЛЯХ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  Мова: змінна JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВЫХОД [pretty|min|asis] [ПУТЬ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  Язык: переменная JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values] [--max N]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli save FILE OUT [pretty|min|asis] [PATH 0/5/2]\n  jview-cli stats FILE\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  Language: JVIEW_LANG=uk|ru|en"
                 )
             );
         }

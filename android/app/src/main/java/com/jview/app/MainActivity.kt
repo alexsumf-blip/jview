@@ -236,6 +236,7 @@ class MainActivity : Activity() {
             R.id.action_encoding -> chooseEncoding()
             R.id.action_save -> chooseSave(null)
             R.id.action_save_node -> S.selected?.let { chooseSave(it.node) } ?: toast(getString(R.string.select_node_first))
+            R.id.action_stats -> showStats()
             R.id.action_copy_path -> S.selected?.let { copy(Native.path(S.handle, it.node), getString(R.string.path_copied)) }
             R.id.action_collapse -> collapseAll()
             R.id.action_goto_error -> gotoError()
@@ -661,6 +662,63 @@ class MainActivity : Activity() {
         updateStatus()
         if (err == null) toast(getString(R.string.saved, name))
         else AlertDialog.Builder(this).setTitle(R.string.save_title).setMessage(getString(R.string.save_failed, err)).setPositiveButton(R.string.ok, null).show()
+    }
+
+    // ---------------- статистика ----------------
+
+    private fun showStats() {
+        if (S.handle == 0L) {
+            toast(getString(R.string.open_first))
+            return
+        }
+        if (S.statsRunning) return
+        S.statsRunning = true
+        val h = S.handle
+        showProgress(0)
+        status.text = getString(R.string.stats_progress, 0)
+        S.exec.execute {
+            var text: String? = null
+            try {
+                text = Native.stats(h, Progress { _, d, t ->
+                    ui.post { current?.onStatsProgress(h, d, t) }
+                    S.handle == h
+                })
+            } catch (_: Throwable) {
+            }
+            ui.post {
+                S.statsRunning = false
+                current?.onStatsDone(h, text)
+            }
+        }
+    }
+
+    private fun onStatsProgress(h: Long, done: Long, total: Long) {
+        if (h != S.handle || !S.statsRunning) return
+        val pm = if (total > 0) (minOf(done, total) * 1000 / total).toInt() else 0
+        showProgress(pm)
+        status.text = getString(R.string.stats_progress, pm / 10)
+    }
+
+    private fun onStatsDone(h: Long, text: String?) {
+        if (!S.searchRunning) hideProgress()
+        updateStatus()
+        if (h != S.handle || text == null) return
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextIsSelectable(true)
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setPadding(pad, pad, pad, pad)
+        }
+        val hs = android.widget.HorizontalScrollView(this).apply { addView(tv) }
+        val sv = ScrollView(this).apply { addView(hs) }
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.stats_title, S.name))
+            .setView(sv)
+            .setPositiveButton(R.string.copy) { _, _ -> copy(text, getString(R.string.copied)) }
+            .setNegativeButton(R.string.close, null)
+            .show()
     }
 
     // ---------------- поиск ----------------

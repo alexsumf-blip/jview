@@ -50,4 +50,7 @@ object Native {
     @JvmStatic external fun export(h: Long, node: LongArray?, mode: Int, fd: Int, listener: Progress?): Int
     /** Имя файла по умолчанию для сохранения. */
     @JvmStatic external fun suggestedName(name: String, mode: Int, xml: Boolean): String
+
+    /** Статистика по файлу (готовый текст); null — отменено. Прогресс с phase = 6. */
+    @JvmStatic external fun stats(h: Long, listener: Progress?): String?
 }
