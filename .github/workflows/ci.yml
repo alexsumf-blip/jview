@@ -5,16 +5,18 @@ on: [push, pull_request]
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
       - run: cargo test --release
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'windows-latest'
         with:
-          name: jview-cli-windows
-          path: target/release/jview.exe
+          name: jview-windows
+          path: target/release/*.exe
+          retention-days: 7
