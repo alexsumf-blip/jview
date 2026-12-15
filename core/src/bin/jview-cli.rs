@@ -83,6 +83,8 @@ fn main() {
             let (mb, roots, big, cps, depth) =
                 (doc.file_size as f64 / 1048576.0, ix.root.child_count, ix.containers.len(), ix.checkpoints.len(), ix.max_depth);
             println!("{}", tr!("розмір: {mb:.1} МБ", "размер: {mb:.1} МБ", "size: {mb:.1} MB"));
+            let fmt = doc.format_name();
+            println!("{}", tr!("формат: {fmt}", "формат: {fmt}", "format: {fmt}"));
             println!("{}", tr!("значень верхнього рівня: {roots}", "значений верхнего уровня: {roots}", "top-level values: {roots}"));
             println!("{}", tr!("великих контейнерів: {big}, контрольних точок: {cps}", "больших контейнеров: {big}, контрольных точек: {cps}", "big containers: {big}, checkpoints: {cps}"));
             println!("{}", tr!("макс. глибина: {depth}", "макс. глубина: {depth}", "max depth: {depth}"));

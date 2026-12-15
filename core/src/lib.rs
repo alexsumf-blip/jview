@@ -2,6 +2,7 @@
 
 pub mod diff;
 pub mod archive;
+pub mod convert;
 pub mod encoding;
 pub mod export;
 pub mod format;
@@ -49,6 +50,8 @@ pub enum Phase {
     Detecting,
     /// Перекодирование во временный UTF-8 файл.
     Decoding,
+    /// Перевод YAML / TOML / JSON5 в JSON.
+    Converting,
     /// Построение индекса.
     Indexing,
 }
@@ -75,6 +78,8 @@ pub enum OpenError {
     UnknownEncoding(String),
     /// Не обычный файл (канал/поток): размер неизвестен, отобразить в память нельзя.
     NotAFile,
+    /// Файл YAML / TOML / JSON5 с ошибкой: перевести в JSON не удалось.
+    Convert(String),
     Cancelled,
     /// В ZIP-архиве несколько подходящих файлов — надо выбрать (`OpenOptions::zip_entry`).
     ChooseEntry(Vec<String>),
@@ -90,6 +95,7 @@ impl std::fmt::Display for OpenError {
                 "это поток данных, а не файл — сначала сохраните его в файл",
                 "this is a data stream, not a file — save it to a file first"
             )),
+            OpenError::Convert(e) => f.write_str(e),
             OpenError::Cancelled => f.write_str(&crate::tr!("скасовано", "отменено", "cancelled")),
             OpenError::ChooseEntry(list) => {
                 let n = list.len();
@@ -105,6 +111,23 @@ impl From<std::io::Error> for OpenError {
     fn from(e: std::io::Error) -> Self {
         OpenError::Io(e)
     }
+}
+
+/// Перевести текст другого формата в JSON во временный файл.
+fn convert_to_temp(s: convert::Source, data: &[u8], opts: &OpenOptions, progress: &mut dyn FnMut(Phase, u64, u64) -> bool) -> Result<File, OpenError> {
+    let tmp = match &opts.temp_dir {
+        Some(d) => tempfile::tempfile_in(d)?,
+        None => tempfile::tempfile()?,
+    };
+    {
+        let mut w = BufWriter::with_capacity(4 << 20, &tmp);
+        let ok = convert::to_json(s, data, &mut w, &mut |d, t| progress(Phase::Converting, d, t)).map_err(OpenError::Convert)?;
+        if !ok {
+            return Err(OpenError::Cancelled);
+        }
+        std::io::Write::flush(&mut w)?;
+    }
+    Ok(tmp)
 }
 
 /// XML, если первый непробельный символ — '<'.
@@ -152,6 +175,8 @@ pub struct Document {
     pub stamp: Option<watch::Stamp>,
     /// Откуда распакован: "gzip" или "zip: имя/в/архиве".
     pub packed: Option<String>,
+    /// Файл в другом формате (YAML, TOML, JSON5), переведённый в JSON для просмотра.
+    pub source: Option<convert::Source>,
 }
 
 impl Document {
@@ -208,21 +233,28 @@ impl Document {
                 std::io::Write::flush(&mut w)?;
             }
             drop(src);
-            let mut doc = Self::open_plain(tmp, path, opts, progress)?;
+            // имя для определения формата: data.yaml.gz → data.yaml, в ZIP — имя файла внутри
+            let hint = match kind {
+                archive::Kind::Gzip => path.to_path_buf(),
+                archive::Kind::Zip => PathBuf::from(packed.trim_start_matches("zip: ")),
+            };
+            let mut doc = Self::open_plain(tmp, path, &hint, opts, progress)?;
             doc.packed = Some(packed);
             doc.stamp = orig_stamp;
             return Ok(doc);
         }
         drop(src);
-        Self::open_plain(file, path, opts, progress)
+        Self::open_plain(file, path, path, opts, progress)
     }
 
     /// Открыть несжатый файл.
-    fn open_plain(file: File, path: &Path, opts: &OpenOptions, progress: &mut dyn FnMut(Phase, u64, u64) -> bool) -> Result<Document, OpenError> {
+    /// `hint` — имя, по которому определяется формат (YAML, TOML, JSON5).
+    fn open_plain(file: File, path: &Path, hint: &Path, opts: &OpenOptions, progress: &mut dyn FnMut(Phase, u64, u64) -> bool) -> Result<Document, OpenError> {
         let file_size = file.metadata()?.len();
         let stamp = watch::Stamp::of(&file).ok();
         let src = Storage::map(&file)?;
         let bytes = src.bytes();
+        let source = convert::detect(hint, bytes);
 
         let quick = match &opts.encoding {
             Some(label) => {
@@ -239,6 +271,10 @@ impl Document {
 
         let detected = match quick {
             Some(d) => d,
+            None if source.is_some() => match encoding::first_invalid_utf8(bytes, &mut |d, t| progress(Phase::Detecting, d, t)) {
+                None => Detected { encoding: TextEncoding::Utf8, bom_len: 0, source: DetectSource::ValidUtf8 },
+                Some(b) => encoding::guess_legacy(bytes, b),
+            },
             None => {
                 // Признаков нет: проверяем UTF-8 в отдельном потоке и одновременно
                 // индексируем, предполагая UTF-8 (так бывает почти всегда).
@@ -258,7 +294,8 @@ impl Document {
                     (None, Some(Ok(index))) => {
                         let encoding = Detected { encoding: TextEncoding::Utf8, bom_len: 0, source: DetectSource::ValidUtf8 };
                         let format = if index.xml { Format::Xml } else { Format::Json };
-                        return Ok(Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index, packed: None, stamp });
+                        let doc = Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index, packed: None, stamp, source: None };
+                        return Ok(doc.retry_as_json5(opts, progress));
                     }
                     (None, None) => unreachable!(),
                     (Some(b), _) => encoding::guess_legacy(bytes, b),
@@ -287,10 +324,47 @@ impl Document {
             (src, detected.bom_len)
         };
 
+        // YAML / TOML / JSON5 → JSON во временный файл
+        let (storage, base) = match source {
+            Some(s) => {
+                let tmp = convert_to_temp(s, &storage.bytes()[base..], opts, progress)?;
+                drop(storage);
+                (Storage::map(&tmp)?, 0)
+            }
+            None => (storage, base),
+        };
         let data = &storage.bytes()[base..];
-        let index = build_index(data, &mut |d, t| progress(Phase::Indexing, d, t)).map_err(|_| OpenError::Cancelled)?;
+        let index = if source.is_some() { index::build(data, &mut |d, t| progress(Phase::Indexing, d, t)) } else { build_index(data, &mut |d, t| progress(Phase::Indexing, d, t)) }
+            .map_err(|_| OpenError::Cancelled)?;
         let format = if index.xml { Format::Xml } else { Format::Json };
-        Ok(Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index, packed: None, stamp })
+        let doc = Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index, packed: None, stamp, source };
+        Ok(if source.is_none() { doc.retry_as_json5(opts, progress) } else { doc })
+    }
+
+    /// JSON с ошибкой разбора, но похожий на JSON с комментариями (JSONC / JSON5):
+    /// попробовать перевести; если получилось без ошибок — показать перевод.
+    fn retry_as_json5(self, opts: &OpenOptions, progress: &mut dyn FnMut(Phase, u64, u64) -> bool) -> Document {
+        const MAX: usize = 256 << 20;
+        let Some(err) = self.index.error.as_ref().map(|e| e.offset as usize) else { return self };
+        if self.index.xml || self.data().len() > MAX || !convert::looks_like_json5(self.data(), err) {
+            return self;
+        }
+        let Ok(tmp) = convert_to_temp(convert::Source::Json5, self.data(), opts, progress) else { return self };
+        let Ok(storage) = Storage::map(&tmp) else { return self };
+        let Ok(index) = index::build(storage.bytes(), &mut |d, t| progress(Phase::Indexing, d, t)) else { return self };
+        if index.error.is_some() || index.root.child_count == 0 {
+            return self;
+        }
+        Document { storage, base: 0, index, format: Format::Json, source: Some(convert::Source::Json5), ..self }
+    }
+
+    /// Название формата для строки состояния: JSON, XML, YAML, TOML, JSON5.
+    pub fn format_name(&self) -> &'static str {
+        match (self.source, self.index.xml) {
+            (Some(s), _) => s.name(),
+            (None, true) => "XML",
+            (None, false) => "JSON",
+        }
     }
 
     /// Текст документа в UTF-8 (без BOM).

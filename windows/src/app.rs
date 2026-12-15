@@ -1521,6 +1521,7 @@ fn open_path(a: &Rc<App>, path: PathBuf) {
                     Phase::Decoding => 1,
                     Phase::Indexing => 2,
                     Phase::Unpacking => 3,
+                    Phase::Converting => 4,
                 };
                 unsafe { PostMessageW(hwnd as HWND, WM_OPEN_PROGRESS, code, pm as isize) };
             }
@@ -1561,7 +1562,7 @@ fn open_hint() -> String {
 
 /// Кодировка и размер файла в строке состояния.
 fn file_status(a: &App, doc: &Document) {
-    let fmt = if doc.index.xml { "XML" } else { "JSON" };
+    let fmt = doc.format_name();
     let packed = match &doc.packed {
         Some(p) => format!(" · {}", if p == "gzip" { "gz".to_string() } else { "zip".to_string() }),
         None => String::new(),
@@ -1716,9 +1717,9 @@ unsafe fn choose_file(a: &App) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 32768];
         let filter: Vec<u16> = tr!(
-            "JSON і XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0.gz / .zip\0*.gz;*.zip\0Усі файли (*.*)\0*.*\0\0",
-            "JSON и XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0.gz / .zip\0*.gz;*.zip\0Все файлы (*.*)\0*.*\0\0",
-            "JSON and XML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0.gz / .zip\0*.gz;*.zip\0All files (*.*)\0*.*\0\0"
+            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5\0*.yaml;*.yml;*.toml;*.json5;*.jsonc\0.gz / .zip\0*.gz;*.zip\0Усі файли (*.*)\0*.*\0\0",
+            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5\0*.yaml;*.yml;*.toml;*.json5;*.jsonc\0.gz / .zip\0*.gz;*.zip\0Все файлы (*.*)\0*.*\0\0",
+            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5\0*.yaml;*.yml;*.toml;*.json5;*.jsonc\0.gz / .zip\0*.gz;*.zip\0All files (*.*)\0*.*\0\0"
         )
         .encode_utf16()
         .collect();
@@ -3350,6 +3351,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     0 => tr!("Перевірка кодування", "Проверка кодировки", "Checking encoding"),
                     1 => tr!("Перекодування", "Перекодирование", "Converting encoding"),
                     3 => tr!("Розпакування", "Распаковка", "Unpacking"),
+                    4 => tr!("Перетворення в JSON", "Преобразование в JSON", "Converting to JSON"),
                     _ => tr!("Індексація", "Индексация", "Indexing"),
                 };
                 a.set_progress(0, &format!("{phase}… {}%", lp / 10), lp as usize);

@@ -218,6 +218,7 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
             Phase::Decoding => 1,
             Phase::Indexing => 2,
             Phase::Unpacking => 8,
+            Phase::Converting => 11,
         };
         call_progress(&mut env, &listener, code, d, t)
     });
@@ -434,7 +435,7 @@ pub extern "system" fn Java_com_jview_app_Native_info<'l>(mut env: JNIEnv<'l>, _
         d.file_size,
         d.index.root.child_count,
         d.is_multi_root(),
-        if d.index.xml { "XML" } else { "JSON" }
+        d.format_name()
     ));
     match &d.index.error {
         Some(e) => {

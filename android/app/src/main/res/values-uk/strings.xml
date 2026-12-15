@@ -100,6 +100,7 @@
     <string name="menu_watch">Стежити за файлом (tail -f)</string>
     <string name="watch_unavailable">Файл отримано як копію, стежити за змінами не можна</string>
     <string name="phase_unpack">Розпакування</string>
+    <string name="phase_convert">Перетворення в JSON</string>
     <string name="choose_in_archive">Який файл відкрити з архіву?</string>
     <string name="menu_table">Таблиця і CSV…</string>
     <string name="table_title">Таблиця</string>
