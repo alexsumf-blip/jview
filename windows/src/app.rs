@@ -6,6 +6,7 @@ use crate::theme::{self, dark};
 mod tablewin;
 mod tabs;
 mod editing;
+mod helpwin;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
@@ -67,6 +68,7 @@ const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
 const CMD_DECODE_UNICODE: u16 = 1024;
 const CMD_ABOUT: u16 = 1030;
+const CMD_HELP: u16 = 1035;
 const CMD_DIFF: u16 = 1031;
 const CMD_VALIDATE: u16 = 1090;
 const CMD_REVALIDATE: u16 = 1091;
@@ -544,6 +546,7 @@ pub fn run() {
 
         let accels = [
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'O' as u16, cmd: CMD_OPEN },
+            ACCEL { fVirt: FVIRTKEY, key: VK_F1, cmd: CMD_HELP },
             ACCEL { fVirt: FVIRTKEY, key: VK_F5, cmd: CMD_REOPEN },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'D' as u16, cmd: CMD_DIFF },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'V' as u16, cmd: CMD_VALIDATE },
@@ -628,6 +631,9 @@ pub fn run() {
             }
             if msg.message == WM_KEYDOWN && msg.hwnd == a.results.get() && msg.wParam == VK_RETURN as usize {
                 SetFocus(a.tree.get());
+                continue;
+            }
+            if helpwin::help_key(&msg) {
                 continue;
             }
             if TranslateAcceleratorW(hwnd, haccel, &msg) != 0 {
@@ -1208,6 +1214,7 @@ unsafe fn build_menu(a: &App) {
         a.menu_marks.set(marks);
 
         let help = CreatePopupMenu();
+        add(help, CMD_HELP, &tr!("&Довідка: функції та клавіші\tF1", "&Справка: функции и клавиши\tF1", "&Help: features and keys\tF1"));
         add(help, CMD_ABOUT, &tr!("&Про програму", "&О программе", "&About"));
         popup(bar, help, &tr!("&Довідка", "&Справка", "&Help"));
 
@@ -3019,14 +3026,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             on_selchanged(&a);
                         }
                     }
+                    CMD_HELP => helpwin::show_help(&a),
                     CMD_ABOUT => message(
                         &a,
                         &{
                             let ver = jview_core::version();
                             tr!(
-                                "JView {ver}\n\nПереглядач величезних файлів JSON і XML.\nДерево, пошук, кодування, файли на кілька гігабайт.\n\nCtrl+O — відкрити, Ctrl+F — пошук, F3 — наступний збіг.\n\nhttps://github.com/alexsumf-blip/jview",
-                                "JView {ver}\n\nПросмотрщик огромных файлов JSON и XML.\nДерево, поиск, кодировки, файлы в несколько гигабайт.\n\nCtrl+O — открыть, Ctrl+F — поиск, F3 — следующее совпадение.\n\nhttps://github.com/alexsumf-blip/jview",
-                                "JView {ver}\n\nViewer for huge JSON and XML files.\nTree, search, encodings, multi-gigabyte files.\n\nCtrl+O — open, Ctrl+F — search, F3 — next match.\n\nhttps://github.com/alexsumf-blip/jview"
+                                "JView {ver}\n\nПереглядач величезних файлів JSON і XML.\nДерево, пошук, кодування, файли на кілька гігабайт.\n\nF1 — довідка: усі функції та клавіші.\n\nhttps://github.com/alexsumf-blip/jview",
+                                "JView {ver}\n\nПросмотрщик огромных файлов JSON и XML.\nДерево, поиск, кодировки, файлы в несколько гигабайт.\n\nF1 — справка: все функции и клавиши.\n\nhttps://github.com/alexsumf-blip/jview",
+                                "JView {ver}\n\nViewer for huge JSON and XML files.\nTree, search, encodings, multi-gigabyte files.\n\nF1 — help: all features and keys.\n\nhttps://github.com/alexsumf-blip/jview"
                             )
                         },
                         MB_ICONINFORMATION,

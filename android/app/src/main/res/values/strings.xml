@@ -162,4 +162,6 @@
     <string name="edit_written">Edit written</string>
     <string name="edit_undone">Edit undone</string>
     <string name="edit_no_write_access">The app may not write to this file. The edited copy is open: save it with «Save as…» where you need it.</string>
+    <string name="menu_help">Help: features</string>
+    <string name="help_asset">help/en.txt</string>
 </resources>

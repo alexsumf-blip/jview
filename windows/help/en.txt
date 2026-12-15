@@ -1,0 +1,71 @@
+# JView — help
+
+JView shows JSON, NDJSON (JSON Lines) and XML files of any size, up to several gigabytes. The file is never loaded into memory as a whole: it opens in seconds and takes almost no memory.
+
+# Opening files
+Ctrl+O — open a file. You can also drop files onto the window or pass them on the command line: JView.exe a.json b.xml.
+Ctrl+N — new tab, Ctrl+W or Ctrl+F4 — close the tab.
+Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp — next and previous tab.
+With the mouse: click a tab to switch, «×» or the middle button closes it, double-click the empty part of the tab strip for a new tab.
+An empty tab lists recent files: Enter or double-click opens one, Delete removes it from the list. File → Recent files does the same from the menu.
+F5 — reopen the file (the selected node is kept). If the file changed on disk, the status bar says so.
+File → Encoding — reopen the file in another encoding (by default it is detected: UTF-8, UTF-16, Windows-1251 and others).
+.gz and .zip archives open like ordinary files; if a ZIP holds several files, JView asks which one to open.
+
+# Tree and value
+The tree is on the left, the whole selected value on the right (objects and XML elements are indented). Drag the splitters to resize the panes.
+Big arrays are shown in ranges of 1000: [0 … 999], [1000 … 1999] …
+Arrows, Enter, «+»/«−» move around the tree as usual. Right-click a node for its commands.
+Ctrl+C — copy the value, Ctrl+Shift+C — copy the path ($.users[5].name or /catalog/book[3]/@id). Edit → Copy key copies just the name.
+View → Wrap lines in value.
+View → Decode \uXXXX in value — show а as ordinary letters.
+Edit → Go to error in file — for a damaged file: jump to where parsing stopped.
+
+# Search and queries
+Ctrl+F — go to the search box, Enter — search. Check boxes «Match case», «Whole word», «Regex» and the choice «Everywhere / Keys / Values». Esc stops the search.
+Results appear at the bottom; a click expands the tree down to the hit. F3 / Shift+F3 — next and previous match.
+JSONPath / XPath query: pick it in the list next to the search box. Examples: $.users[?(@.age > 30)].name, $..id, $[5] (an NDJSON line), //book[@id='5']/title, //item[price > 10].
+
+# Bookmarks and history
+Ctrl+D — add or remove a bookmark on a node (it is shown in bold). The Bookmarks menu lists the file's bookmarks; click one to jump there. Bookmarks are kept between runs.
+Alt+← / Alt+→ or the mouse side buttons — back and forward through visited nodes.
+
+# Table, statistics, saving
+Ctrl+T — table: the selected array of similar objects, NDJSON lines or repeated XML elements. Double-click a row to show it in the tree; «Export to CSV…» saves the table (for Excel with «;» as separator).
+Ctrl+I — file statistics: how many values of each type, depth, frequent keys, heaviest branches and longest arrays.
+Ctrl+S — save the whole file: indented, minified or as in the file (choose in «Save as type»).
+Ctrl+Shift+S — save only the selected node.
+
+# Compare and schemas
+Ctrl+Shift+D — compare with another file. The differences are listed at the bottom: «+» only in the second file, «−» only in the first, «≠» the value changed. A click shows the values from both files.
+Ctrl+Shift+V — validate against a schema: JSON Schema for JSON/NDJSON, XSD for XML. Problems are listed at the bottom; a click jumps to the node. F7 — validate again against the same schema.
+File → Generate schema from file… — JSON Schema or XSD from all the data in the file (types, required fields, formats, enums). After saving, F7 validates the file against the new schema.
+
+# Watching a file
+Ctrl+L — watch the file (like tail -f): when data is appended, JView reopens the file and jumps to the last item; when the file is rewritten, the selection is kept.
+
+# Editing
+By default JView only shows the file. Ctrl+E turns editing mode on or off.
+F2 — go to the value pane. Ctrl+Enter writes the new value to the file, Esc brings back the old one, Ctrl+A selects all.
+Type JSON strings without quotes; everything else (numbers, true, null, objects, arrays) as JSON, which is checked before writing. XML text is escaped for you.
+Shift+F2 — rename a JSON key, an XML attribute or an XML element (both of its tags change).
+Delete in the tree — delete the node (after a confirmation).
+Ctrl+Z in the tree — undo the last edit (up to 100 steps).
+The file is first written to a temporary file next to it and only then replaces it, so a failure never damages the original. Archives, files not in UTF-8 and damaged files cannot be edited.
+
+# Settings and Windows
+View → Language and View → Theme (system, light, dark).
+File → Default app for: open .json, .jsonl, .ndjson, .geojson, .xml in JView; an “Open in JView” item in the Explorer context menu for any file; «Remove JView from Windows…» removes every registration (do it before deleting the program).
+Without a window: JView.exe --register [.xml], JView.exe --context-menu, JView.exe --unregister.
+After a crash the reason is saved to %APPDATA%\JView\crash.txt.
+
+# Keys
+Ctrl+O open · Ctrl+N new tab · Ctrl+W, Ctrl+F4 close tab · Ctrl+Tab, Ctrl+PgDn next tab · Ctrl+Shift+Tab, Ctrl+PgUp previous tab
+F5 reopen · Ctrl+L watch file · Ctrl+S save as · Ctrl+Shift+S save node
+Ctrl+F search · F3 / Shift+F3 next / previous match · Esc stop search
+Ctrl+C copy value · Ctrl+Shift+C copy path
+Ctrl+D bookmark · Alt+← / Alt+→ back / forward
+Ctrl+T table · Ctrl+I statistics
+Ctrl+Shift+D compare · Ctrl+Shift+V validate · F7 validate again
+Ctrl+E editing mode · F2 edit value · Ctrl+Enter write · Esc revert · Shift+F2 rename · Delete delete · Ctrl+Z undo edit
+F1 this help

@@ -162,4 +162,6 @@
     <string name="edit_written">Правку записано</string>
     <string name="edit_undone">Правку скасовано</string>
     <string name="edit_no_write_access">Застосунку не можна записувати в цей файл. Відкрито змінену копію: збережіть її через «Зберегти як…» куди потрібно.</string>
+    <string name="menu_help">Довідка: усі функції</string>
+    <string name="help_asset">help/uk.txt</string>
 </resources>

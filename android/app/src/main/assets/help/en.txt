@@ -1,0 +1,51 @@
+# JView — help
+JView shows JSON, NDJSON (JSON Lines) and XML files of any size, up to several gigabytes. The file is never loaded into memory as a whole: it opens in seconds and takes almost no memory. All commands are in the ⋮ menu at the top right.
+
+# Opening files
+«Open» — pick a file. You can also use «Open with → JView» in a file manager, «Share → JView» from a messenger or mail, or drop a file onto the window (tablets and Chromebooks).
+The start screen lists recent files: tap to open, long-press to remove a file from the list. Menu → «Recent files» does the same.
+.gz and .zip archives open right away; if a ZIP holds several files, JView asks which one to open.
+Menu → «Encoding…» — reopen the file in another encoding (by default it is detected).
+
+# Tabs
+Each new file opens in its own tab. The tab strip appears above the tree when more than one file is open: tap to switch, «✕» or a long press closes.
+Menu → «New tab» and «Close tab». Each tab keeps its own expanded nodes, selection, search results and bookmarks.
+
+# Tree and values
+Tap a node to expand or collapse it, tap a value to see it whole. Big arrays are split into ranges of 1000: [0 … 999], [1000 … 1999] …
+Long-press any node for a window with its value and the «Copy» and «Path» buttons.
+Menu → «Copy path» ($.users[5].name or /catalog/book[3]/@id), «Collapse all», «Go to error» (for a damaged file).
+Menu → «Decode \uXXXX in value» — show а as ordinary letters.
+
+# Search and queries
+The «Search» button at the top opens the search bar. Options: «Aa» (match case), «Word», «Regex» and the choice «Everywhere / Keys / Values». Results appear at the bottom; tap one to jump there, ▲/▼ go to the previous and next match, «Stop» stops the search.
+«JSONPath / XPath query» in the choice list: for example $.users[?(@.age > 30)].name, $..id, $[5] (an NDJSON line), //book[@id='5']/title, //item[price > 10].
+
+# Bookmarks and history
+Menu → «Bookmark (add / remove)» on the selected node (marked ★ in the tree), «Bookmarks…» — a list to jump from. Bookmarks are kept between runs.
+Menu → «← Back» and «Forward →» — through visited nodes.
+
+# Table, statistics, saving
+Menu → «Table and CSV…»: the selected array of similar objects (or all NDJSON lines, or repeated XML elements) as a table. Tap a row to show it in the tree; «Export to CSV» saves the table.
+Menu → «File statistics»: number of values by type, depth, frequent keys, heaviest branches and longest arrays; the report can be copied.
+Menu → «Save as…» and «Save selected node…»: indented, minified or as in the file.
+Menu → «Share…»: the whole file, the selected node as text or as a file, or «Open in another app».
+
+# Compare and schemas
+Menu → «Compare with another file…»: the differences are listed at the bottom («+» added, «−» removed, «≠» changed). Tap one to jump to the node and see the values from both files.
+Menu → «Validate against schema…»: pick a JSON Schema (for JSON/NDJSON) or an XSD (for XML). Problems appear at the bottom; tap one to jump to the node.
+Menu → «Generate schema from file…»: JSON Schema or XSD from all the data in the file (types, required fields, formats, enums). After saving, JView offers to validate the file against it.
+
+# Watching a file
+Menu → «Follow file (tail -f)»: every 2 seconds JView checks the file; when data is appended (a log, NDJSON) it reopens the file and shows the last item. Works for files opened from a file manager, not for copies received through «Share».
+
+# Editing
+By default JView only shows the file. Menu → «Editing mode» turns editing on.
+In this mode tapping a value (or long-pressing any node) opens the edit window: «Write» changes the value in the file, «More…» renames a key, attribute or element or deletes the node (after a confirmation).
+Type JSON strings without quotes; everything else (numbers, true, null, objects, arrays) as JSON, which is checked before writing. XML text is escaped for you.
+Menu → «Undo edit» brings back the previous state of the file.
+If the app may not write to the file, the edited copy is opened: save it with «Save as…». Archives, files not in UTF-8 and damaged files cannot be edited.
+
+# Settings
+Menu → «Language…» (Ukrainian, Russian, English or system) and «Theme…» (system, light, dark).
+Menu → «About» — app and core versions.

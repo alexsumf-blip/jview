@@ -162,4 +162,6 @@
     <string name="edit_written">Правка записана</string>
     <string name="edit_undone">Правка отменена</string>
     <string name="edit_no_write_access">Приложению нельзя записывать в этот файл. Открыта изменённая копия: сохраните её через «Сохранить как…» куда нужно.</string>
+    <string name="menu_help">Справка: все функции</string>
+    <string name="help_asset">help/ru.txt</string>
 </resources>
