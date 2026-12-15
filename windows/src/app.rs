@@ -7,6 +7,7 @@ mod tablewin;
 mod tabs;
 mod editing;
 mod helpwin;
+mod replacing;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
@@ -49,6 +50,8 @@ const ID_FIND: i32 = 108;
 const ID_STOP: i32 = 109;
 const ID_RESULTS: i32 = 110;
 const ID_START: i32 = 111;
+const ID_REPLACE: i32 = 112;
+const ID_REPLACE_ALL: i32 = 113;
 
 const CMD_OPEN: u16 = 1001;
 const CMD_REOPEN: u16 = 1002;
@@ -63,6 +66,7 @@ const CMD_COPY_PATH: u16 = 1011;
 const CMD_COPY_KEY: u16 = 1012;
 const CMD_GOTO_ERROR: u16 = 1013;
 const CMD_FIND: u16 = 1020;
+const CMD_REPLACE: u16 = 1025;
 const CMD_NEXT: u16 = 1021;
 const CMD_PREV: u16 = 1022;
 const CMD_WRAP: u16 = 1023;
@@ -124,6 +128,8 @@ const WM_STATS_PROGRESS: u32 = WM_APP + 7;
 const WM_STATS_DONE: u32 = WM_APP + 8;
 const WM_EDIT_PROGRESS: u32 = WM_APP + 17;
 const WM_EDIT_DONE: u32 = WM_APP + 18;
+const WM_REPLACE_PROGRESS: u32 = WM_APP + 19;
+const WM_REPLACE_DONE: u32 = WM_APP + 20;
 
 const SPLITTER: i32 = 5;
 const VALUE_MAX_BYTES: usize = 2 << 20;
@@ -216,6 +222,11 @@ struct App {
     btn_find: Cell<HWND>,
     btn_stop: Cell<HWND>,
     results: Cell<HWND>,
+    /// Строка замены (Ctrl+H): поле «Заменить на» и кнопка «Заменить всё».
+    replace_edit: Cell<HWND>,
+    btn_replace: Cell<HWND>,
+    show_replace: Cell<bool>,
+    replace_job: replacing::Job,
     font: Cell<HFONT>,
     mono: Cell<HFONT>,
     dpi: Cell<i32>,
@@ -455,6 +466,10 @@ pub fn run() {
             btn_find: Cell::new(std::ptr::null_mut()),
             btn_stop: Cell::new(std::ptr::null_mut()),
             results: Cell::new(std::ptr::null_mut()),
+            replace_edit: Cell::new(std::ptr::null_mut()),
+            btn_replace: Cell::new(std::ptr::null_mut()),
+            show_replace: Cell::new(false),
+            replace_job: Arc::new(Mutex::new(None)),
             font: Cell::new(std::ptr::null_mut()),
             mono: Cell::new(std::ptr::null_mut()),
             dpi: Cell::new(if dpi > 0 { dpi } else { 96 }),
@@ -573,6 +588,7 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY, key: VK_F7, cmd: CMD_REVALIDATE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'L' as u16, cmd: CMD_WATCH },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'F' as u16, cmd: CMD_FIND },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'H' as u16, cmd: CMD_REPLACE },
             ACCEL { fVirt: FVIRTKEY, key: VK_F3, cmd: CMD_NEXT },
             ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F3, cmd: CMD_PREV },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'C' as u16, cmd: CMD_COPY_VALUE },
@@ -609,6 +625,16 @@ pub fn run() {
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if msg.message == WM_KEYDOWN && msg.hwnd == a.replace_edit.get() {
+                if msg.wParam == VK_RETURN as usize {
+                    replacing::start(&a);
+                    continue;
+                }
+                if msg.wParam == VK_ESCAPE as usize {
+                    replacing::toggle(&a);
+                    continue;
+                }
+            }
             if msg.message == WM_KEYDOWN && msg.hwnd == a.search.get() {
                 if msg.wParam == VK_RETURN as usize {
                     start_search(&a);
@@ -783,6 +809,12 @@ unsafe fn create_children(a: &App, hinst: HINSTANCE) {
         let stop = child(a, hinst, 0, WC_BUTTONW, "", WS_TABSTOP | BS_PUSHBUTTON as u32, ID_STOP);
         EnableWindow(stop, 0);
         a.btn_stop.set(stop);
+        let rep = child(a, hinst, WS_EX_CLIENTEDGE, WC_EDITW, "", WS_TABSTOP | ES_AUTOHSCROLL as u32, ID_REPLACE);
+        ShowWindow(rep, SW_HIDE);
+        a.replace_edit.set(rep);
+        let brep = child(a, hinst, 0, WC_BUTTONW, "", WS_TABSTOP | BS_PUSHBUTTON as u32, ID_REPLACE_ALL);
+        ShowWindow(brep, SW_HIDE);
+        a.btn_replace.set(brep);
 
         let res = child(
             a,
@@ -829,6 +861,13 @@ unsafe fn relabel(a: &App) {
         set_text(a.chk_regex.get(), "Regex");
         set_text(a.btn_find.get(), &tr!("Знайти", "Найти", "Find"));
         set_text(a.btn_stop.get(), &tr!("Стоп", "Стоп", "Stop"));
+        set_text(a.btn_replace.get(), &tr!("Замінити все", "Заменить всё", "Replace all"));
+        let cue = wide(&tr!(
+            "Замінити на (у Regex: $1, $2 — групи; Enter — замінити все)…",
+            "Заменить на (в Regex: $1, $2 — группы; Enter — заменить всё)…",
+            "Replace with (Regex: $1, $2 are groups; Enter replaces all)…"
+        ));
+        send(a.replace_edit.get(), EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
         let scope = a.scope.get();
         let sel = send(scope, CB_GETCURSEL, 0, 0).max(0);
         send(scope, CB_RESETCONTENT, 0, 0);
@@ -1080,11 +1119,11 @@ unsafe fn apply_theme(a: &App) {
         theme::title_bar(hwnd, is_dark);
 
         // системные темы элементов (тёмные — только Windows 10 1903+)
-        for h in [a.tree.get(), a.results.get(), a.start.get(), a.value.get(), a.btn_find.get(), a.btn_stop.get()] {
+        for h in [a.tree.get(), a.results.get(), a.start.get(), a.value.get(), a.btn_find.get(), a.btn_stop.get(), a.btn_replace.get()] {
             theme::allow_dark(h, is_dark);
             theme::set_theme(h, Some(if sys_dark { "DarkMode_Explorer" } else { "Explorer" }));
         }
-        for h in [a.search.get(), a.scope.get()] {
+        for h in [a.search.get(), a.scope.get(), a.replace_edit.get()] {
             theme::allow_dark(h, is_dark);
             if sys_dark {
                 theme::set_theme(h, Some("DarkMode_CFD"));
@@ -1201,6 +1240,7 @@ unsafe fn build_menu(a: &App) {
         sep(edit);
         add(edit, CMD_FIND, &tr!("З&найти\tCtrl+F", "&Найти\tCtrl+F", "&Find\tCtrl+F"));
         add(edit, CMD_NEXT, &tr!("Наступний збіг\tF3", "Следующее совпадение\tF3", "Next match\tF3"));
+        add(edit, CMD_REPLACE, &tr!("За&мінити…\tCtrl+H", "За&менить…\tCtrl+H", "&Replace…\tCtrl+H"));
         add(edit, CMD_PREV, &tr!("Попередній збіг\tShift+F3", "Предыдущее совпадение\tShift+F3", "Previous match\tShift+F3"));
         sep(edit);
         add(edit, CMD_GOTO_ERROR, &tr!("Перейти до &помилки у файлі", "Перейти к &ошибке в файле", "Go to &error in file"));
@@ -1386,6 +1426,17 @@ unsafe fn layout(a: &App) {
         MoveWindow(a.btn_find.get(), x, pad, a.s(80), row, 1);
         x += a.s(80) + pad;
         MoveWindow(a.btn_stop.get(), x, pad, a.s(80), row, 1);
+        // строка замены (Ctrl+H) — под строкой поиска
+        let show_rep = a.show_replace.get();
+        if show_rep {
+            let y = pad * 2 + row;
+            MoveWindow(a.replace_edit.get(), pad, y, edit_w, row, 1);
+            MoveWindow(a.btn_replace.get(), pad * 2 + edit_w, y, a.s(140), row, 1);
+            top += row + pad;
+        }
+        for h_ in [a.replace_edit.get(), a.btn_replace.get()] {
+            ShowWindow(h_, if show_rep { SW_SHOW } else { SW_HIDE });
+        }
 
         let bottom = h - status_h;
         let mut main_bottom = bottom;
@@ -2950,7 +3001,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let hdc = wp as HDC;
                 let ctl = lp as HWND;
                 // флажки и кнопки стоят на панели, поля ввода — на фоне редактора
-                let on_panel = [a.chk_case.get(), a.chk_word.get(), a.chk_regex.get(), a.btn_find.get(), a.btn_stop.get()].contains(&ctl);
+                let on_panel = [a.chk_case.get(), a.chk_word.get(), a.chk_regex.get(), a.btn_find.get(), a.btn_stop.get(), a.btn_replace.get()].contains(&ctl);
                 let (bg, br, fg) = if on_panel { (dark::PANEL, a.br_panel.get(), dark::PANEL_TEXT) } else { (dark::BG, a.br_bg.get(), dark::TEXT) };
                 SetTextColor(hdc, fg);
                 SetBkColor(hdc, bg);
@@ -3123,6 +3174,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         send(a.search.get(), EM_SETSEL, 0, -1);
                     }
                     CMD_DIFF => start_diff(&a),
+                    CMD_REPLACE => replacing::toggle(&a),
                     CMD_VALIDATE => {
                         if a.doc().is_none() {
                             message(&a, &tr!("Спочатку відкрийте файл", "Сначала откройте файл", "Open a file first"), MB_ICONINFORMATION);
@@ -3232,6 +3284,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     x if x == ID_FIND as u16 && notify == BN_CLICKED => start_search(&a),
                     x if x == ID_SCOPE as u16 && notify == CBN_SELCHANGE => update_search_cue(&a),
                     x if x == ID_STOP as u16 && notify == BN_CLICKED => stop_search(&a),
+                    x if x == ID_REPLACE_ALL as u16 && notify == BN_CLICKED => replacing::start(&a),
                     _ => return DefWindowProcW(hwnd, msg, wp, lp),
                 }
                 0
@@ -3344,6 +3397,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_EDIT_PROGRESS => {
                 editing::on_progress(&a, wp);
+                0
+            }
+            WM_REPLACE_PROGRESS => {
+                replacing::on_progress(&a, wp);
+                0
+            }
+            WM_REPLACE_DONE => {
+                replacing::on_done(&a);
                 0
             }
             WM_EDIT_DONE => {

@@ -65,6 +65,9 @@ object Native {
     /** flags: 1 — regex, 2 — регистр, 4 — слово. scope: 0 — везде, 1 — ключи, 2 — значения, 3 — запрос JSONPath (JSON) / XPath (XML).
      *  Результат: 0 — готово, 1 — лимит, 2 — отменено. Ошибка запроса — RuntimeException. */
     @JvmStatic external fun search(h: Long, pattern: String, flags: Int, scope: Int, maxResults: Int, listener: Progress?): Int
+    /** Поиск с заменой: документ с заменами пишется в fd (владение переходит к ядру).
+     *  flags и scope — как у search. Число замен; -1 — отменено. Прогресс с phase = 10. */
+    @JvmStatic external fun replaceAll(h: Long, pattern: String, flags: Int, scope: Int, replacement: String, fd: Int, listener: Progress?): Long
     @JvmStatic external fun hitCount(h: Long): Int
     @JvmStatic external fun hitOffset(h: Long, i: Int): Long
     @JvmStatic external fun hitRow(h: Long, i: Int): String

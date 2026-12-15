@@ -178,7 +178,7 @@ pub fn begin(v: &View, n: &Node) -> Result<Editable, String> {
     Ok(Editable { text, raw, name, can_delete, too_large: None })
 }
 
-fn xml_escape(s: &str, quote: Option<u8>) -> String {
+pub(crate) fn xml_escape(s: &str, quote: Option<u8>) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

@@ -48,6 +48,7 @@ class MainActivity : Activity() {
         private const val REQ_MAKE_SCHEMA = 9
         private const val REQ_SAVE = 2
         private const val REQ_CSV = 3
+        private const val REQ_REPLACE_SAVE = 10
         private const val MAX_HITS = 1_000_000
         /** Сколько узлов может быть видно после «развернуть до уровня». */
         private const val LEVEL_NODE_LIMIT = 50_000
@@ -70,6 +71,8 @@ class MainActivity : Activity() {
     private lateinit var tabsScroll: View
     private lateinit var tabsBar: LinearLayout
     private lateinit var searchBar: View
+    private lateinit var replaceRow: View
+    private lateinit var replaceEdit: EditText
     private lateinit var searchEdit: EditText
     private lateinit var chkCase: CheckBox
     private lateinit var chkWord: CheckBox
@@ -114,6 +117,8 @@ class MainActivity : Activity() {
         tabsScroll = findViewById(R.id.tabs_scroll)
         tabsBar = findViewById(R.id.tabs_bar)
         searchBar = findViewById(R.id.search_bar)
+        replaceRow = findViewById(R.id.replace_row)
+        replaceEdit = findViewById(R.id.replace_edit)
         searchEdit = findViewById(R.id.search_edit)
         chkCase = findViewById(R.id.chk_case)
         chkWord = findViewById(R.id.chk_word)
@@ -144,6 +149,7 @@ class MainActivity : Activity() {
 
         findViewById<Button>(R.id.btn_open).setOnClickListener { pickFile() }
         findViewById<Button>(R.id.btn_find).setOnClickListener { startSearch() }
+        findViewById<Button>(R.id.btn_replace).setOnClickListener { startReplace() }
         findViewById<Button>(R.id.btn_prev).setOnClickListener { stepHit(-1) }
         findViewById<Button>(R.id.btn_next).setOnClickListener { stepHit(1) }
         findViewById<Button>(R.id.btn_close_hits).setOnClickListener { closeSearch() }
@@ -312,7 +318,16 @@ class MainActivity : Activity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.action_search -> toggleSearchBar()
+            R.id.action_search -> {
+                if (S.searchVisible && S.replaceVisible) {
+                    S.replaceVisible = false
+                    refreshAll()
+                } else toggleSearchBar()
+            }
+            R.id.action_replace -> {
+                S.replaceVisible = true
+                if (!S.searchVisible) toggleSearchBar() else refreshAll()
+            }
             R.id.action_diff -> if (S.diffCount > 0) showDiffs() else pickDiffFile()
             R.id.action_make_schema -> pickSchemaTarget()
             R.id.action_validate -> if (S.problemCount > 0) showProblems() else pickSchema()
@@ -394,6 +409,13 @@ class MainActivity : Activity() {
         if (requestCode == REQ_SAVE) {
             val uri = data?.data
             if (resultCode == RESULT_OK && uri != null) saveTo(uri)
+            return
+        }
+        if (requestCode == REQ_REPLACE_SAVE) {
+            val uri = data?.data
+            val tmp = S.replaceTmp
+            S.replaceTmp = null
+            if (resultCode == RESULT_OK && uri != null && tmp != null) saveReplaced(tmp, uri) else tmp?.delete()
             return
         }
         if (requestCode == REQ_CSV) {
@@ -1935,6 +1957,163 @@ class MainActivity : Activity() {
         } else hideKeyboard()
     }
 
+    // ---------------- поиск с заменой ----------------
+
+    /** Записать документ с заменами во временный файл, потом спросить, куда его деть. */
+    private fun startReplace() {
+        val h = S.handle
+        if (h == 0L) {
+            toast(getString(R.string.open_first))
+            return
+        }
+        val pattern = searchEdit.text.toString()
+        if (pattern.isEmpty()) {
+            searchEdit.requestFocus()
+            return
+        }
+        if (S.busy || S.saving) {
+            toast(getString(R.string.tab_busy))
+            return
+        }
+        hideKeyboard()
+        cancelSearch()
+        var flags = 0
+        if (chkRegex.isChecked) flags = flags or 1
+        if (chkCase.isChecked) flags = flags or 2
+        if (chkWord.isChecked) flags = flags or 4
+        val sc = scope.selectedItemPosition
+        val replacement = replaceEdit.text.toString()
+        val dir = java.io.File(cacheDir, "edit").apply { mkdirs() }
+        val tmp = java.io.File(dir, "replace-${System.currentTimeMillis()}")
+        val pfd = try {
+            ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
+        } catch (e: Exception) {
+            toast(getString(R.string.save_failed, e.message ?: ""))
+            return
+        }
+        val fd = pfd.detachFd()
+        S.saving = true
+        showProgress(0)
+        status.text = getString(R.string.replace_running, 0)
+        S.exec.execute {
+            var n = -1L
+            var err: String? = null
+            try {
+                n = Native.replaceAll(h, pattern, flags, sc, replacement, fd, Progress { _, d, t ->
+                    val pm = if (t > 0) (minOf(d, t) * 1000 / t).toInt() else 0
+                    ui.post { current?.let { a -> a.showProgress(pm); a.status.text = a.getString(R.string.replace_running, pm / 10) } }
+                    true
+                })
+            } catch (e: Throwable) {
+                err = e.message ?: e.toString()
+            }
+            ui.post {
+                S.saving = false
+                val a = current
+                a?.hideProgress()
+                a?.updateStatus()
+                when {
+                    err != null -> {
+                        tmp.delete()
+                        if (a != null) AlertDialog.Builder(a).setTitle(R.string.menu_replace).setMessage(err).setPositiveButton(R.string.ok, null).show()
+                    }
+                    n <= 0L -> {
+                        tmp.delete()
+                        a?.toast(a.getString(if (n == 0L) R.string.replace_none else R.string.replace_cancelled))
+                    }
+                    a == null || S.handle != h -> tmp.delete()
+                    else -> a.askReplaceTarget(tmp, n)
+                }
+            }
+        }
+    }
+
+    /** Замены готовы: записать в открытый файл, сохранить в новый или отменить. */
+    private fun askReplaceTarget(tmp: java.io.File, n: Long) {
+        val cantWrite = try { Native.editCheck(S.handle) } catch (_: Throwable) { null } ?: if (S.uri == null) "" else null
+        val b = AlertDialog.Builder(this).setTitle(R.string.menu_replace)
+            .setMessage(if (cantWrite == null) getString(R.string.replace_ask, n) else getString(R.string.replace_ask_copy, n, cantWrite))
+            .setNeutralButton(R.string.replace_save_copy) { _, _ -> saveReplacedAs(tmp) }
+            .setNegativeButton(R.string.cancel) { _, _ -> tmp.delete() }
+            .setOnCancelListener { tmp.delete() }
+        if (cantWrite == null) b.setPositiveButton(R.string.replace_write) { _, _ -> writeReplaced(tmp, n) }
+        b.show()
+    }
+
+    private fun saveReplacedAs(tmp: java.io.File) {
+        val xml = S.format == "XML"
+        val dot = S.name.lastIndexOf('.')
+        val name = if (dot > 0) S.name.substring(0, dot) + "-replaced" + S.name.substring(dot) else S.name + "-replaced"
+        S.replaceTmp = tmp
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = if (xml) "text/xml" else "application/json"
+            putExtra(Intent.EXTRA_TITLE, name)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_REPLACE_SAVE)
+        } catch (e: Exception) {
+            S.replaceTmp = null
+            tmp.delete()
+            toast(getString(R.string.no_file_picker, e.message ?: ""))
+        }
+    }
+
+    private fun saveReplaced(tmp: java.io.File, uri: Uri) {
+        val name = displayName(uri)
+        S.exec.execute {
+            val err = try {
+                val out = contentResolver.openFileDescriptor(uri, "wt") ?: throw java.io.IOException()
+                ParcelFileDescriptor.AutoCloseOutputStream(out).use { o -> tmp.inputStream().use { i -> i.copyTo(o, 1 shl 20) } }
+                null
+            } catch (e: Throwable) {
+                e.message ?: e.toString()
+            } finally {
+                tmp.delete()
+            }
+            ui.post { current?.toast(if (err == null) getString(R.string.saved, name) else getString(R.string.save_failed, err)) }
+        }
+    }
+
+    /** Подменить открытый файл результатом замены и открыть его заново. */
+    private fun writeReplaced(tmp: java.io.File, n: Long) {
+        val uri = S.uri ?: return tmp.let { it.delete(); Unit }
+        val keep = S.selected?.let { Native.nodeOffset(S.handle, it.node) }?.takeIf { it >= 0 } ?: -3L
+        val name = S.name
+        S.saving = true
+        closeDocument()
+        S.exec.execute {
+            val written = try {
+                val out = contentResolver.openFileDescriptor(uri, "wt") ?: throw java.io.IOException()
+                ParcelFileDescriptor.AutoCloseOutputStream(out).use { o -> tmp.inputStream().use { i -> i.copyTo(o, 1 shl 20) } }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            ui.post {
+                S.saving = false
+                val target = if (written) {
+                    tmp.delete()
+                    uri
+                } else {
+                    Uri.fromFile(tmp)
+                }
+                current?.let { b ->
+                    if (!written) {
+                        S.pendingTextName = "$name *"
+                        AlertDialog.Builder(b).setTitle(R.string.menu_replace).setMessage(R.string.edit_no_write_access)
+                            .setPositiveButton(R.string.ok, null).show()
+                    } else {
+                        b.toast(b.getString(R.string.replace_written, n))
+                    }
+                    S.afterOpen = keep
+                    b.openUri(target)
+                }
+            }
+        }
+    }
+
     private fun hideKeyboard() {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(searchEdit.windowToken, 0)
@@ -2207,6 +2386,7 @@ class MainActivity : Activity() {
         tree.visibility = if (hasDoc) View.VISIBLE else View.GONE
         empty.visibility = if (hasDoc || S.busy) View.GONE else View.VISIBLE
         searchBar.visibility = if (S.searchVisible) View.VISIBLE else View.GONE
+        replaceRow.visibility = if (S.searchVisible && S.replaceVisible) View.VISIBLE else View.GONE
         hitsPanel.visibility = if (S.hitsVisible) View.VISIBLE else View.GONE
         btnStop.visibility = if (S.searchRunning) View.VISIBLE else View.GONE
         hitsTitle.text = S.hitsTitle
