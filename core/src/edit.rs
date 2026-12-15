@@ -80,6 +80,14 @@ impl Patch {
 
 /// Можно ли править этот документ.
 pub fn check_document(doc: &Document) -> Result<(), String> {
+    if let Some(s) = doc.source {
+        let f = s.name();
+        return Err(tr!(
+            "Файл {f} показано як JSON, тож правити його тут не можна. Збережіть його як JSON (Ctrl+S) і відкрийте копію.",
+            "Файл {f} показан как JSON, поэтому править его здесь нельзя. Сохраните его как JSON (Ctrl+S) и откройте копию.",
+            "The {f} file is shown as JSON, so it can't be edited here. Save it as JSON (Ctrl+S) and open the copy."
+        ));
+    }
     if doc.packed.is_some() {
         return Err(tr!(
             "Архів не можна правити. Збережіть файл (Ctrl+S) і відкрийте копію.",

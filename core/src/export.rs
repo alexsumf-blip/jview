@@ -204,6 +204,8 @@ pub fn suggested_name(source: &str, mode: ExportMode, xml: bool) -> String {
         Some(k) if k > 0 => (&source[..k], &source[k..]),
         _ => (source, if xml { ".xml" } else { ".json" }),
     };
+    // YAML / TOML / JSON5 сохраняются уже как JSON
+    let ext = if crate::convert::detect_by_name(source).is_some() { ".json" } else { ext };
     let tag = match mode {
         ExportMode::Pretty => ".pretty",
         ExportMode::Minify => ".min",

@@ -851,6 +851,7 @@ class MainActivity : Activity() {
         }
         val what = when (phase) {
             8 -> getString(R.string.phase_unpack)
+            11 -> getString(R.string.phase_convert)
             0 -> getString(R.string.phase_detect)
             1 -> getString(R.string.phase_decode)
             else -> getString(R.string.phase_index)

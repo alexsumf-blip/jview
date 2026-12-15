@@ -12,6 +12,8 @@ memmap2 = "0.9.12"
 regex = "1.13.2"
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tempfile = "3.27.0"
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "preserve_order"] }
+yaml-rust2 = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 quick-xml = "0.37"
