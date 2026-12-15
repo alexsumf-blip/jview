@@ -125,6 +125,15 @@
     <string name="cannot_bookmark">Закладку можна поставити лише на значення у збереженому файлі</string>
     <string name="nothing_back">Назад нікуди</string>
     <string name="nothing_forward">Далі нікуди</string>
+    <string name="menu_share">Поділитися…</string>
+    <string name="share_title">Поділитися</string>
+    <string name="share_file">Файл повністю</string>
+    <string name="share_node_text">Вибраний вузол текстом</string>
+    <string name="share_node_file">Вибраний вузол файлом</string>
+    <string name="share_open_with">Відкрити в іншій програмі</string>
+    <string name="share_preparing">Підготовка… %1$d%%</string>
+    <string name="share_failed">Не вдалося поділитися: %1$s</string>
+    <string name="no_app_for_share">Немає програми, яка прийме цей файл</string>
     <string name="menu_validate">Перевірити за схемою…</string>
     <string name="validate_running">Перевірка за схемою… %1$d%%</string>
     <string name="validate_other">Інша схема…</string>
@@ -132,4 +141,9 @@
     <string name="schema_running">Створення схеми… %1$d%%</string>
     <string name="schema_saved">Схему збережено: %1$s\n\nЇї побудовано за всіма даними файлу: типи, обов’язкові поля, вкладеність, формати й переліки значень. Перегляньте її та за потреби поправте вручну.\n\nПеревірити файл за нею зараз?</string>
     <string name="validate_now">Перевірити</string>
+    <string name="menu_new_tab">Нова вкладка</string>
+    <string name="menu_close_tab">Закрити вкладку</string>
+    <string name="new_tab">Нова вкладка</string>
+    <string name="remove_from_recent">Прибрати зі списку</string>
+    <string name="tab_busy">Зачекайте: триває відкриття, збереження, пошук або підрахунок</string>
 </resources>

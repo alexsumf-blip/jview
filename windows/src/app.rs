@@ -4,6 +4,7 @@
 use crate::theme::{self, dark};
 
 mod tablewin;
+mod tabs;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
@@ -45,12 +46,16 @@ const ID_SCOPE: i32 = 107;
 const ID_FIND: i32 = 108;
 const ID_STOP: i32 = 109;
 const ID_RESULTS: i32 = 110;
+const ID_START: i32 = 111;
 
 const CMD_OPEN: u16 = 1001;
 const CMD_REOPEN: u16 = 1002;
 const CMD_EXIT: u16 = 1003;
 const CMD_ASSOC_BASE: u16 = 1400;
 const CMD_ASSOC_SETTINGS: u16 = 1420;
+const CMD_ASSOC_ALL: u16 = 1421;
+const CMD_ASSOC_MENU: u16 = 1422;
+const CMD_ASSOC_REMOVE: u16 = 1423;
 const CMD_COPY_VALUE: u16 = 1010;
 const CMD_COPY_PATH: u16 = 1011;
 const CMD_COPY_KEY: u16 = 1012;
@@ -75,6 +80,10 @@ const CMD_FORWARD: u16 = 1062;
 const CMD_BM_CLEAR: u16 = 1063;
 const CMD_BM_BASE: u16 = 1500;
 const CMD_TABLE: u16 = 1070;
+const CMD_TAB_NEW: u16 = 1600;
+const CMD_TAB_CLOSE: u16 = 1601;
+const CMD_TAB_NEXT: u16 = 1602;
+const CMD_TAB_PREV: u16 = 1603;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -262,6 +271,14 @@ struct App {
     history: RefCell<History>,
     bookmarks: RefCell<Bookmarks>,
     menu_marks: Cell<HMENU>,
+    /// Вкладки: состояние текущей живёт в полях выше, остальных — в `Tab`.
+    tabs: RefCell<Vec<tabs::Tab>>,
+    cur_tab: Cell<usize>,
+    tabbar: Cell<HWND>,
+    /// Стартовый экран: список недавних файлов (виден, когда вкладка пустая).
+    start: Cell<HWND>,
+    /// Файлы, которые ждут открытия (перетащили несколько сразу).
+    pending_open: RefCell<std::collections::VecDeque<PathBuf>>,
 }
 
 thread_local! {
@@ -346,6 +363,18 @@ pub fn run() {
         let exts: Vec<&str> = if args.is_empty() { crate::assoc::JSON_EXTENSIONS.to_vec() } else { args.iter().map(|s| s.as_str()).collect() };
         let ok = exts.iter().all(|e| crate::assoc::register(e, theme::windows_build(), &dj, &dx).is_ok());
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    // JView.exe --context-menu — добавить «Открыть в JView» в меню Проводника; --unregister — убрать всё
+    match std::env::args().nth(1).as_deref() {
+        Some("--context-menu") => {
+            i18n::set_lang(effective_lang(&load_settings()));
+            std::process::exit(if crate::assoc::add_context_menu(&context_menu_title()).is_ok() { 0 } else { 1 });
+        }
+        Some("--unregister") => {
+            crate::assoc::unregister_all();
+            std::process::exit(0);
+        }
+        _ => {}
     }
     unsafe { windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(1, Some(crash_veh)) };
     unsafe {
@@ -444,8 +473,18 @@ pub fn run() {
             history: RefCell::new(History::new()),
             bookmarks: RefCell::new(load_bookmarks()),
             menu_marks: Cell::new(std::ptr::null_mut()),
+            tabs: RefCell::new(tabs::initial()),
+            cur_tab: Cell::new(0),
+            tabbar: Cell::new(std::ptr::null_mut()),
+            start: Cell::new(std::ptr::null_mut()),
+            pending_open: RefCell::new(std::collections::VecDeque::new()),
         });
         i18n::set_lang(effective_lang(&a.settings.borrow()));
+        {
+            // JView.exe перенесли в другую папку — обновить пути в реестре
+            let (dj, dx) = assoc_descriptions();
+            crate::assoc::refresh(&dj, &dx, &context_menu_title());
+        }
         a.split_x.set(a.s(420));
         a.results_h.set(a.s(200));
         APP.with(|x| *x.borrow_mut() = Some(a.clone()));
@@ -474,10 +513,13 @@ pub fn run() {
         ShowWindow(hwnd, SW_SHOWDEFAULT);
         UpdateWindow(hwnd);
 
-        if let Some(p) = std::env::args_os().nth(1) {
-            open_path(&a, PathBuf::from(p));
-        } else {
-            a.set_status(0, &open_hint());
+        a.set_status(0, &open_hint());
+        // JView.exe a.json b.xml — каждый файл в своей вкладке
+        for p in std::env::args_os().skip(1) {
+            tabs::open_in_tab(&a, PathBuf::from(p));
+        }
+        if a.doc().is_none() && !a.opening.get() {
+            SetFocus(a.start.get());
         }
 
         let accels = [
@@ -499,6 +541,13 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_LEFT, cmd: CMD_BACK },
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_RIGHT, cmd: CMD_FORWARD },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'T' as u16, cmd: CMD_TABLE },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'N' as u16, cmd: CMD_TAB_NEW },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'W' as u16, cmd: CMD_TAB_CLOSE },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_F4, cmd: CMD_TAB_CLOSE },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_TAB, cmd: CMD_TAB_NEXT },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: VK_TAB, cmd: CMD_TAB_PREV },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_NEXT, cmd: CMD_TAB_NEXT },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_PRIOR, cmd: CMD_TAB_PREV },
         ];
         let haccel = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
@@ -512,6 +561,17 @@ pub fn run() {
                 if msg.wParam == VK_ESCAPE as usize {
                     stop_search(&a);
                     SetFocus(a.tree.get());
+                    continue;
+                }
+            }
+            if msg.message == WM_KEYDOWN && msg.hwnd == a.start.get() {
+                if msg.wParam == VK_RETURN as usize {
+                    let i = send(a.start.get(), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+                    tabs::start_activate(&a, i as i32);
+                    continue;
+                }
+                if msg.wParam == VK_DELETE as usize {
+                    tabs::start_delete(&a);
                     continue;
                 }
             }
@@ -663,6 +723,9 @@ unsafe fn create_children(a: &App, hinst: HINSTANCE) {
         ShowWindow(res, SW_HIDE);
         a.results.set(res);
 
+        a.tabbar.set(tabs::create_bar(a, hinst));
+        a.start.set(tabs::create_start(a, hinst));
+
         let status = child(a, hinst, 0, STATUSCLASSNAMEW, "", SBARS_SIZEGRIP, ID_STATUS);
         a.status.set(status);
         relabel(a);
@@ -703,6 +766,8 @@ unsafe fn relabel(a: &App) {
         }
         a.hit_cache.borrow_mut().clear();
         InvalidateRect(a.results.get(), std::ptr::null(), 1);
+        tabs::fill_start(a);
+        InvalidateRect(a.tabbar.get(), std::ptr::null(), 1);
     }
 }
 
@@ -720,7 +785,77 @@ fn toggle_assoc(a: &App, ext: &str) {
     }
     let (dj, dx) = assoc_descriptions();
     let build = theme::windows_build();
-    match crate::assoc::register(ext, build, &dj, &dx) {
+    report_assoc(a, ext, build, crate::assoc::register(ext, build, &dj, &dx));
+    unsafe { update_enc_menu(a) };
+}
+
+/// Включить все расширения сразу (если все уже включены — выключить).
+fn assoc_all(a: &App) {
+    let exts = crate::assoc::EXTENSIONS;
+    if exts.iter().all(|e| crate::assoc::is_registered(e)) {
+        for e in exts {
+            crate::assoc::unregister(e);
+        }
+        unsafe { update_enc_menu(a) };
+        return;
+    }
+    let (dj, dx) = assoc_descriptions();
+    let build = theme::windows_build();
+    let r = exts.iter().try_for_each(|e| crate::assoc::register(e, build, &dj, &dx));
+    report_assoc(a, &exts.join(" "), build, r);
+    unsafe { update_enc_menu(a) };
+}
+
+fn context_menu_title() -> String {
+    tr!("Відкрити в JView", "Открыть в JView", "Open in JView")
+}
+
+/// Пункт «Открыть в JView» в контекстном меню Проводника (для любых файлов).
+fn toggle_context_menu(a: &App) {
+    if crate::assoc::has_context_menu() {
+        crate::assoc::remove_context_menu();
+    } else {
+        match crate::assoc::add_context_menu(&context_menu_title()) {
+            Ok(()) => message(
+                a,
+                &if theme::windows_build() >= 22000 {
+                    tr!(
+                        "Готово: клацніть правою кнопкою на будь-якому файлі → «Показати додаткові параметри» → «Відкрити в JView».",
+                        "Готово: щёлкните правой кнопкой по любому файлу → «Показать дополнительные параметры» → «Открыть в JView».",
+                        "Done: right-click any file → “Show more options” → “Open in JView”."
+                    )
+                } else {
+                    tr!(
+                        "Готово: клацніть правою кнопкою на будь-якому файлі → «Відкрити в JView».",
+                        "Готово: щёлкните правой кнопкой по любому файлу → «Открыть в JView».",
+                        "Done: right-click any file → “Open in JView”."
+                    )
+                },
+                MB_ICONINFORMATION,
+            ),
+            Err(e) => message(a, &tr!("Не вдалося додати пункт: {e}", "Не удалось добавить пункт: {e}", "Could not add the menu item: {e}"), MB_ICONERROR),
+        }
+    }
+    unsafe { update_enc_menu(a) };
+}
+
+/// Убрать все регистрации JView (типы файлов, «Открыть с помощью», контекстное меню).
+fn remove_from_windows(a: &App) {
+    let t = wide(&tr!(
+        "Прибрати JView з «Відкрити за допомогою», програм за замовчуванням і контекстного меню Провідника?\n\nСам JView.exe і його налаштування залишаться. Так варто зробити перед видаленням програми.",
+        "Убрать JView из «Открыть с помощью», приложений по умолчанию и контекстного меню Проводника?\n\nСам JView.exe и его настройки останутся. Так стоит сделать перед удалением программы.",
+        "Remove JView from “Open with”, default apps and the Explorer context menu?\n\nJView.exe and its settings stay. Do this before deleting the program."
+    ));
+    let c = wide("JView");
+    if unsafe { MessageBoxW(a.hwnd.get(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) } == IDYES {
+        crate::assoc::unregister_all();
+        unsafe { update_enc_menu(a) };
+    }
+}
+
+/// Сообщить о результате регистрации расширения (или нескольких через пробел).
+fn report_assoc(a: &App, ext: &str, build: u32, r: Result<(), String>) {
+    match r {
         Ok(()) if build < 9200 => message(
             a,
             &tr!(
@@ -743,7 +878,6 @@ fn toggle_assoc(a: &App, ext: &str) {
         }
         Err(e) => message(a, &tr!("Не вдалося зареєструвати JView: {e}", "Не удалось зарегистрировать JView: {e}", "Could not register JView: {e}"), MB_ICONERROR),
     }
-    unsafe { update_enc_menu(a) };
 }
 
 // ---------- настройки: язык и тема ----------
@@ -859,7 +993,7 @@ unsafe fn apply_theme(a: &App) {
         theme::title_bar(hwnd, is_dark);
 
         // системные темы элементов (тёмные — только Windows 10 1903+)
-        for h in [a.tree.get(), a.results.get(), a.value.get(), a.btn_find.get(), a.btn_stop.get()] {
+        for h in [a.tree.get(), a.results.get(), a.start.get(), a.value.get(), a.btn_find.get(), a.btn_stop.get()] {
             theme::allow_dark(h, is_dark);
             theme::set_theme(h, Some(if sys_dark { "DarkMode_Explorer" } else { "Explorer" }));
         }
@@ -871,13 +1005,15 @@ unsafe fn apply_theme(a: &App) {
                 theme::set_theme(h, None);
             }
         }
-        let header = send(a.results.get(), LVM_GETHEADER, 0, 0) as HWND;
-        if !header.is_null() {
-            theme::allow_dark(header, is_dark);
-            if sys_dark {
-                theme::set_theme(header, Some("DarkMode_ItemsView"));
-            } else {
-                theme::set_theme(header, None);
+        for list in [a.results.get(), a.start.get()] {
+            let header = send(list, LVM_GETHEADER, 0, 0) as HWND;
+            if !header.is_null() {
+                theme::allow_dark(header, is_dark);
+                if sys_dark {
+                    theme::set_theme(header, Some("DarkMode_ItemsView"));
+                } else {
+                    theme::set_theme(header, None);
+                }
             }
         }
         // флажки и строка состояния: в тёмной теме — без системной темы, чтобы цвета применились
@@ -896,6 +1032,12 @@ unsafe fn apply_theme(a: &App) {
         send(res, LVM_SETBKCOLOR, 0, lbg as isize);
         send(res, LVM_SETTEXTBKCOLOR, 0, lbg as isize);
         send(res, LVM_SETTEXTCOLOR, 0, ltext as isize);
+        for l in [a.start.get()] {
+            send(l, LVM_SETBKCOLOR, 0, lbg as isize);
+            send(l, LVM_SETTEXTBKCOLOR, 0, lbg as isize);
+            send(l, LVM_SETTEXTCOLOR, 0, ltext as isize);
+        }
+        InvalidateRect(a.tabbar.get(), std::ptr::null(), 1);
 
         update_enc_menu(a);
         SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
@@ -921,6 +1063,8 @@ unsafe fn build_menu(a: &App) {
         let bar = CreateMenu();
         let file = CreatePopupMenu();
         add(file, CMD_OPEN, &tr!("&Відкрити…\tCtrl+O", "&Открыть…\tCtrl+O", "&Open…\tCtrl+O"));
+        add(file, CMD_TAB_NEW, &tr!("&Нова вкладка\tCtrl+N", "&Новая вкладка\tCtrl+N", "&New tab\tCtrl+N"));
+        add(file, CMD_TAB_CLOSE, &tr!("&Закрити вкладку\tCtrl+W", "&Закрыть вкладку\tCtrl+W", "&Close tab\tCtrl+W"));
         add(file, CMD_REOPEN, &tr!("Відкрити &знову\tF5", "Открыть &заново\tF5", "&Reopen\tF5"));
         add(file, CMD_DIFF, &tr!("&Порівняти з іншим файлом…\tCtrl+Shift+D", "&Сравнить с другим файлом…\tCtrl+Shift+D", "&Compare with another file…\tCtrl+Shift+D"));
         add(file, CMD_VALIDATE, &tr!("Перевірити за с&хемою…\tCtrl+Shift+V", "Проверить по с&хеме…\tCtrl+Shift+V", "&Validate against schema…\tCtrl+Shift+V"));
@@ -945,6 +1089,10 @@ unsafe fn build_menu(a: &App) {
         for (i, ext) in crate::assoc::EXTENSIONS.iter().enumerate() {
             add(assoc, CMD_ASSOC_BASE + i as u16, ext);
         }
+        add(assoc, CMD_ASSOC_ALL, &tr!("&Усі ці розширення", "&Все эти расширения", "&All of these extensions"));
+        sep(assoc);
+        add(assoc, CMD_ASSOC_MENU, &tr!("Пункт «Відкрити в JView» у &Провіднику", "Пункт «Открыть в JView» в &Проводнике", "“Open in JView” in &Explorer context menu"));
+        add(assoc, CMD_ASSOC_REMOVE, &tr!("&Прибрати JView з Windows…", "&Убрать JView из Windows…", "&Remove JView from Windows…"));
         if theme::windows_build() >= 9200 {
             sep(assoc);
             add(
@@ -1049,6 +1197,8 @@ unsafe fn update_enc_menu(a: &App) {
         for (i, ext) in crate::assoc::EXTENSIONS.iter().enumerate() {
             CheckMenuItem(a.menu_assoc.get(), (CMD_ASSOC_BASE + i as u16) as u32, ck(crate::assoc::is_registered(ext)));
         }
+        CheckMenuItem(a.menu_assoc.get(), CMD_ASSOC_ALL as u32, ck(crate::assoc::EXTENSIONS.iter().all(|e| crate::assoc::is_registered(e))));
+        CheckMenuItem(a.menu_assoc.get(), CMD_ASSOC_MENU as u32, ck(crate::assoc::has_context_menu()));
         let st = a.settings.borrow();
         CheckMenuItem(a.menu_view.get(), CMD_DECODE_UNICODE as u32, ck(st.decode_unicode));
         CheckMenuItem(a.menu_lang.get(), CMD_LANG_AUTO as u32, ck(st.lang.is_none()));
@@ -1079,13 +1229,24 @@ fn remember_recent(a: &App, p: &Path) {
         r.retain(|x| x != p);
         r.insert(0, p.to_path_buf());
         r.truncate(MAX_RECENT);
-        if let Some(f) = recent_file() {
-            let _ = std::fs::create_dir_all(f.parent().unwrap());
-            let text: Vec<String> = r.iter().map(|x| x.display().to_string()).collect();
-            let _ = std::fs::write(f, text.join("\n"));
-        }
+    }
+    save_recent(a);
+}
+
+/// Убрать файл из недавних.
+fn forget_recent(a: &App, p: &Path) {
+    a.recent.borrow_mut().retain(|x| x != p);
+    save_recent(a);
+}
+
+fn save_recent(a: &App) {
+    if let Some(f) = recent_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let text: Vec<String> = a.recent.borrow().iter().map(|x| x.display().to_string()).collect();
+        let _ = std::fs::write(f, text.join("\n"));
     }
     unsafe { rebuild_recent_menu(a) };
+    tabs::fill_start(a);
 }
 
 // ---------- раскладка ----------
@@ -1106,7 +1267,7 @@ unsafe fn layout(a: &App) {
 
         let pad = a.s(4);
         let row = a.s(26);
-        let top = row + pad * 2;
+        let mut top = row + pad * 2;
         // строка поиска
         let mut x = pad;
         let fixed = a.s(80) * 3 + a.s(110) + a.s(80) * 2 + pad * 6;
@@ -1134,10 +1295,23 @@ unsafe fn layout(a: &App) {
         } else {
             ShowWindow(a.results.get(), SW_HIDE);
         }
+        if tabs::bar_visible(a) {
+            let th = tabs::bar_height(a);
+            MoveWindow(a.tabbar.get(), 0, top, w, th, 1);
+            ShowWindow(a.tabbar.get(), SW_SHOW);
+            top += th;
+        } else {
+            ShowWindow(a.tabbar.get(), SW_HIDE);
+        }
         let sx = a.split_x.get().clamp(a.s(100), (w - a.s(100)).max(a.s(100)));
         a.split_x.set(sx);
         MoveWindow(a.tree.get(), 0, top, sx, main_bottom - top, 1);
         MoveWindow(a.value.get(), sx + SPLITTER, top, w - sx - SPLITTER, main_bottom - top, 1);
+        MoveWindow(a.start.get(), 0, top, w, main_bottom - top, 1);
+        let start = tabs::start_visible(a);
+        ShowWindow(a.start.get(), if start { SW_SHOW } else { SW_HIDE });
+        ShowWindow(a.tree.get(), if start { SW_HIDE } else { SW_SHOW });
+        ShowWindow(a.value.get(), if start { SW_HIDE } else { SW_SHOW });
     }
 }
 
@@ -1261,6 +1435,60 @@ fn refresh_status(a: &App) {
     }
 }
 
+/// Показать открытый документ в дереве. `fresh` — только что открыт (а не возврат на вкладку).
+fn show_doc(a: &Rc<App>, path: &Path, doc: Arc<Document>, after: AfterOpen, quiet: bool, fresh: bool) {
+    *a.doc.borrow_mut() = Some(doc.clone());
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    unsafe { set_text(a.hwnd.get(), &format!("{name} — JView {}", jview_core::version())) };
+    if fresh {
+        remember_recent(a, path);
+        a.history.borrow_mut().clear();
+    }
+    let removed = a.bookmarks.borrow_mut().validate(&path.display().to_string(), doc.file_size, &doc.view());
+    if removed > 0 {
+        save_bookmarks(&a.bookmarks.borrow());
+    }
+    unsafe { rebuild_marks_menu(a) };
+    let v = doc.view();
+    let top = outline::top_level(&v);
+    let main = outline::main_root(&v, &top);
+    unsafe {
+        insert_nodes(a, TVI_ROOT, top);
+        if let Some(m) = main {
+            let first = nth_child(a, TVI_ROOT, m).unwrap_or(0);
+            if first != 0 {
+                send(a.tree.get(), TVM_EXPAND, TVE_EXPAND as usize, first);
+                send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, first);
+                record_selection(a);
+            }
+        }
+        SetFocus(a.tree.get());
+        match after {
+            AfterOpen::Restore(off) if off < doc.data().len() as u64 => reveal(a, off),
+            AfterOpen::End => reveal_end(a),
+            _ => {}
+        }
+    }
+    file_status(a, &doc);
+    unsafe { update_search_cue(a) };
+    let shown = path.display();
+    if doc.file_size == 0 || doc.index.root.child_count == 0 {
+        a.set_status(0, &tr!("Файл порожній — у ньому немає даних", "Файл пустой — в нём нет данных", "The file is empty — it contains no data"));
+        if !quiet {
+            message(
+                a,
+                &tr!("Файл порожній — у ньому немає даних:\n{shown}", "Файл пустой — в нём нет данных:\n{shown}", "The file is empty — it contains no data:\n{shown}"),
+                MB_ICONINFORMATION,
+            );
+        }
+    } else if let Some(e) = &doc.index.error {
+        let (off, msg) = (e.offset, &e.message);
+        a.set_status(0, &tr!("Помилка в позиції {off}: {msg} (показано до неї)", "Ошибка в позиции {off}: {msg} (показано до неё)", "Error at offset {off}: {msg} (shown up to it)"));
+    }
+    unsafe { layout(a) };
+    tabs::redraw(a);
+}
+
 fn on_open_done(a: &Rc<App>) {
     a.opening.set(false);
     let after = a.after_open.replace(AfterOpen::Nothing);
@@ -1276,55 +1504,7 @@ fn on_open_done(a: &Rc<App>) {
         (j.path.clone(), j.result.take())
     };
     match res {
-        Some(Ok(doc)) => {
-            let doc = Arc::new(doc);
-            *a.doc.borrow_mut() = Some(doc.clone());
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            unsafe { set_text(a.hwnd.get(), &format!("{name} — JView {}", jview_core::version())) };
-            remember_recent(a, &path);
-            a.history.borrow_mut().clear();
-            let removed = a.bookmarks.borrow_mut().validate(&path.display().to_string(), doc.file_size, &doc.view());
-            if removed > 0 {
-                save_bookmarks(&a.bookmarks.borrow());
-            }
-            unsafe { rebuild_marks_menu(a) };
-            let v = doc.view();
-            let top = outline::top_level(&v);
-            let main = outline::main_root(&v, &top);
-            unsafe {
-                insert_nodes(a, TVI_ROOT, top);
-                if let Some(m) = main {
-                    let first = nth_child(a, TVI_ROOT, m).unwrap_or(0);
-                    if first != 0 {
-                        send(a.tree.get(), TVM_EXPAND, TVE_EXPAND as usize, first);
-                        send(a.tree.get(), TVM_SELECTITEM, TVGN_CARET as usize, first);
-                        record_selection(a);
-                    }
-                }
-                SetFocus(a.tree.get());
-                match after {
-                    AfterOpen::Restore(off) if off < doc.data().len() as u64 => reveal(a, off),
-                    AfterOpen::End => reveal_end(a),
-                    _ => {}
-                }
-            }
-            file_status(a, &doc);
-            unsafe { update_search_cue(a) };
-            let shown = path.display();
-            if doc.file_size == 0 || doc.index.root.child_count == 0 {
-                a.set_status(0, &tr!("Файл порожній — у ньому немає даних", "Файл пустой — в нём нет данных", "The file is empty — it contains no data"));
-                if !quiet {
-                    message(
-                        a,
-                        &tr!("Файл порожній — у ньому немає даних:\n{shown}", "Файл пустой — в нём нет данных:\n{shown}", "The file is empty — it contains no data:\n{shown}"),
-                        MB_ICONINFORMATION,
-                    );
-                }
-            } else if let Some(e) = &doc.index.error {
-                let (off, msg) = (e.offset, &e.message);
-                a.set_status(0, &tr!("Помилка в позиції {off}: {msg} (показано до неї)", "Ошибка в позиции {off}: {msg} (показано до неё)", "Error at offset {off}: {msg} (shown up to it)"));
-            }
-        }
+        Some(Ok(doc)) => show_doc(a, &path, Arc::new(doc), after, quiet, true),
         Some(Err(OpenError::ChooseEntry(list))) => {
             // в ZIP несколько файлов — спросить, какой открыть
             a.set_status(0, &tr!("Виберіть файл в архіві", "Выберите файл в архиве", "Choose a file in the archive"));
@@ -1348,6 +1528,9 @@ fn on_open_done(a: &Rc<App>) {
         }
         None => {}
     }
+    unsafe { layout(a) };
+    tabs::redraw(a);
+    tabs::open_pending(a);
 }
 
 /// Меню со списком файлов архива; None — отказались.
@@ -2658,10 +2841,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_DROPFILES => {
                 let hdrop = wp as HDROP;
                 let mut buf = vec![0u16; 32768];
-                if DragQueryFileW(hdrop, 0, buf.as_mut_ptr(), buf.len() as u32) > 0 {
-                    open_path(&a, PathBuf::from(from_wide(&buf)));
+                let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+                let mut files = Vec::new();
+                for i in 0..count {
+                    if DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32) > 0 {
+                        files.push(PathBuf::from(from_wide(&buf)));
+                    }
                 }
                 DragFinish(hdrop);
+                // каждый файл — в своей вкладке
+                for f in files {
+                    tabs::open_in_tab(&a, f);
+                }
                 0
             }
             WM_COMMAND => {
@@ -2670,9 +2861,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match id {
                     CMD_OPEN => {
                         if let Some(p) = choose_file(&a) {
-                            open_path(&a, p);
+                            tabs::open_in_tab(&a, p);
                         }
                     }
+                    CMD_TAB_NEW => tabs::new_tab(&a),
+                    CMD_TAB_CLOSE => tabs::close_current(&a),
+                    CMD_TAB_NEXT => tabs::step(&a, 1),
+                    CMD_TAB_PREV => tabs::step(&a, -1),
                     CMD_REOPEN => reload(&a, false),
                     CMD_WATCH => {
                         a.watch.set(!a.watch.get());
@@ -2768,6 +2963,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         toggle_assoc(&a, crate::assoc::EXTENSIONS[(id - CMD_ASSOC_BASE) as usize])
                     }
                     CMD_ASSOC_SETTINGS => crate::assoc::open_settings(),
+                    CMD_ASSOC_ALL => assoc_all(&a),
+                    CMD_ASSOC_MENU => toggle_context_menu(&a),
+                    CMD_ASSOC_REMOVE => remove_from_windows(&a),
                     CMD_LANG_AUTO => set_language(&a, None),
                     _ if (CMD_LANG_BASE..CMD_LANG_BASE + Lang::ALL.len() as u16).contains(&id) => {
                         set_language(&a, Some(Lang::ALL[(id - CMD_LANG_BASE) as usize]))
@@ -2794,7 +2992,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     _ if (CMD_RECENT_BASE..CMD_RECENT_BASE + MAX_RECENT as u16).contains(&id) => {
                         let p = a.recent.borrow().get((id - CMD_RECENT_BASE) as usize).cloned();
                         if let Some(p) = p {
-                            open_path(&a, p);
+                            tabs::open_in_tab(&a, p);
                         }
                     }
                     x if x == ID_FIND as u16 && notify == BN_CLICKED => start_search(&a),
@@ -2820,6 +3018,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             return 1;
                         }
                         _ => {}
+                    }
+                } else if hdr.hwndFrom == a.start.get() {
+                    if hdr.code == LVN_ITEMACTIVATE {
+                        let ia = &*(lp as *const NMITEMACTIVATE);
+                        tabs::start_activate(&a, ia.iItem);
                     }
                 } else if hdr.hwndFrom == a.results.get() {
                     match hdr.code {

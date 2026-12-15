@@ -27,6 +27,7 @@ import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -64,6 +65,8 @@ class MainActivity : Activity() {
     private lateinit var empty: View
     private lateinit var recentList: ListView
     private lateinit var recentTitle: TextView
+    private lateinit var tabsScroll: View
+    private lateinit var tabsBar: LinearLayout
     private lateinit var searchBar: View
     private lateinit var searchEdit: EditText
     private lateinit var chkCase: CheckBox
@@ -106,6 +109,8 @@ class MainActivity : Activity() {
         recentList = findViewById(R.id.recent)
         findViewById<TextView>(R.id.version).text = "JView ${appVersion()}"
         recentTitle = findViewById(R.id.recent_title)
+        tabsScroll = findViewById(R.id.tabs_scroll)
+        tabsBar = findViewById(R.id.tabs_bar)
         searchBar = findViewById(R.id.search_bar)
         searchEdit = findViewById(R.id.search_edit)
         chkCase = findViewById(R.id.chk_case)
@@ -150,7 +155,17 @@ class MainActivity : Activity() {
             } else false
         }
         recentList.setOnItemClickListener { _, _, pos, _ ->
-            loadRecent().getOrNull(pos)?.let { (u, _) -> openUri(Uri.parse(u)) }
+            loadRecent().getOrNull(pos)?.let { (u, _) -> openInTab(Uri.parse(u)) }
+        }
+        recentList.setOnItemLongClickListener { _, _, pos, _ ->
+            loadRecent().getOrNull(pos)?.let { (u, n) ->
+                AlertDialog.Builder(this).setTitle(n)
+                    .setItems(arrayOf(getString(R.string.open_file), getString(R.string.remove_from_recent))) { _, w ->
+                        if (w == 0) openInTab(Uri.parse(u)) else removeRecent(Uri.parse(u))
+                    }
+                    .setNegativeButton(R.string.cancel, null).show()
+            }
+            true
         }
 
         setupDragAndDrop()
@@ -236,12 +251,12 @@ class MainActivity : Activity() {
         }
         if (handleDebugExtras(i)) return
         when (i.action) {
-            Intent.ACTION_VIEW -> i.data?.let { openUri(it) } ?: toast(getString(R.string.no_file_passed))
+            Intent.ACTION_VIEW -> i.data?.let { openInTab(it) } ?: toast(getString(R.string.no_file_passed))
             Intent.ACTION_SEND -> {
                 val stream: Uri? = i.getParcelableExtra(Intent.EXTRA_STREAM)
                 val text = i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
                 when {
-                    stream != null -> openUri(stream)
+                    stream != null -> openInTab(stream)
                     !text.isNullOrBlank() -> openText(text, i.getStringExtra(Intent.EXTRA_SUBJECT))
                     else -> toast(getString(R.string.nothing_shared))
                 }
@@ -259,7 +274,7 @@ class MainActivity : Activity() {
         pendingSearch = i.getStringExtra("search")
         pendingScope = i.getIntExtra("scope", 0)
         pendingShowValue = i.getBooleanExtra("show_value", false)
-        openUri(Uri.fromFile(java.io.File(path)))
+        openInTab(Uri.fromFile(java.io.File(path)))
         return true
     }
 
@@ -299,10 +314,13 @@ class MainActivity : Activity() {
             R.id.action_make_schema -> pickSchemaTarget()
             R.id.action_validate -> if (S.problemCount > 0) showProblems() else pickSchema()
             R.id.action_open -> pickFile()
+            R.id.action_new_tab -> newTab()
+            R.id.action_close_tab -> closeTab(S.curTab)
             R.id.action_recent -> showRecentDialog()
             R.id.action_encoding -> chooseEncoding()
             R.id.action_save -> chooseSave(null)
             R.id.action_save_node -> S.selected?.let { chooseSave(it.node) } ?: toast(getString(R.string.select_node_first))
+            R.id.action_share -> chooseShare()
             R.id.action_stats -> showStats()
             R.id.action_bookmark -> toggleBookmark()
             R.id.action_bookmarks -> showBookmarks()
@@ -380,7 +398,7 @@ class MainActivity : Activity() {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) {
             }
-            openUri(uri)
+            openInTab(uri)
         }
     }
 
@@ -737,7 +755,7 @@ class MainActivity : Activity() {
                             requestDragAndDropPermissions(ev)
                         } catch (_: Exception) {
                         }
-                        openUri(uri)
+                        openInTab(uri)
                         true
                     } else {
                         val text = item?.text?.toString()
@@ -784,6 +802,7 @@ class MainActivity : Activity() {
         val dir = java.io.File(cacheDir, "incoming").apply { mkdirs() }
         val f = java.io.File(dir, "text-${System.currentTimeMillis()}.json")
         f.writeText(text)
+        if (!newTabForOpen()) return
         S.pendingTextName = subject?.takeIf { it.isNotBlank() } ?: getString(R.string.shared_text_name)
         openUri(Uri.fromFile(f))
     }
@@ -880,6 +899,126 @@ class MainActivity : Activity() {
         if (after == -1L) S.error?.let { a.toast(a.getString(R.string.file_damaged, it)) }
         a.refreshAll()
         a.runPendingScenario()
+    }
+
+    // ---------------- вкладки ----------------
+
+    /** Можно ли уйти с текущей вкладки (не идёт открытие, сохранение, поиск, подсчёт). */
+    private fun canLeaveTab(): Boolean {
+        if (S.busy || S.saving || S.statsRunning || S.searchRunning) {
+            toast(getString(R.string.tab_busy))
+            return false
+        }
+        return true
+    }
+
+    /** Если в текущей вкладке открыт файл — завести новую пустую вкладку для открытия. */
+    private fun newTabForOpen(): Boolean {
+        if (S.handle == 0L) return !S.busy || run { toast(getString(R.string.wait_opening)); false }
+        if (!canLeaveTab()) return false
+        S.stash()
+        hitsAdapter.clearCache()
+        S.tabs.add(Tab())
+        S.curTab = S.tabs.size - 1
+        S.resetDoc()
+        return true
+    }
+
+    /** Открыть файл: уже открытый — перейти на его вкладку, иначе в пустой текущей или новой вкладке. */
+    private fun openInTab(uri: Uri) {
+        val u = uri.toString()
+        val i = S.tabs.indices.firstOrNull { S.tabUri(it)?.toString() == u }
+        if (i != null && i != S.curTab) {
+            switchTab(i)
+            return
+        }
+        if (i == null && !newTabForOpen()) return
+        openUri(uri, S.encoding)
+    }
+
+    private fun newTab() {
+        if (S.handle == 0L && S.tabs.size == 1) return
+        if (!canLeaveTab()) return
+        S.stash()
+        hitsAdapter.clearCache()
+        S.tabs.add(Tab())
+        S.curTab = S.tabs.size - 1
+        S.resetDoc()
+        refreshAll()
+    }
+
+    private fun switchTab(i: Int) {
+        if (i == S.curTab || i !in S.tabs.indices || !canLeaveTab()) return
+        S.stash()
+        hitsAdapter.clearCache()
+        S.restore(i)
+        refreshAll()
+        S.selected?.let { sel -> S.indexOf(sel).takeIf { it >= 0 }?.let { tree.setSelection(maxOf(it - 3, 0)) } }
+        invalidateOptionsMenu()
+    }
+
+    private fun closeTab(i: Int) {
+        if (i !in S.tabs.indices) return
+        if (i != S.curTab) {
+            val h = S.tabs[i].handle
+            if (h != 0L) S.exec.execute { Native.close(h) }
+            S.tabs.removeAt(i)
+            if (i < S.curTab) S.curTab--
+            refreshAll()
+            return
+        }
+        if (!canLeaveTab()) return
+        closeDocument()
+        S.resetDoc()
+        if (S.tabs.size > 1) {
+            S.tabs.removeAt(i)
+            S.restore(minOf(i, S.tabs.size - 1))
+        }
+        refreshAll()
+        invalidateOptionsMenu()
+    }
+
+    /** Полоса вкладок: нажатие — перейти, «✕» или долгое нажатие — закрыть. */
+    private fun updateTabs() {
+        val n = S.tabs.size
+        tabsScroll.visibility = if (n > 1) View.VISIBLE else View.GONE
+        tabsBar.removeAllViews()
+        if (n <= 1) return
+        val d = resources.displayMetrics.density
+        for (i in 0 until n) {
+            val cur = i == S.curTab
+            val label = TextView(this).apply {
+                text = S.tabName(i).ifEmpty { getString(R.string.new_tab) }
+                maxWidth = (180 * d).toInt()
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                textSize = 13f
+                setPadding((12 * d).toInt(), (8 * d).toInt(), (4 * d).toInt(), (8 * d).toInt())
+                if (cur) {
+                    setTextColor(colorOf(R.color.primary))
+                    setTypeface(typeface, Typeface.BOLD)
+                } else setTextColor(colorOf(R.color.muted))
+                setOnClickListener { switchTab(i) }
+                setOnLongClickListener { closeTab(i); true }
+            }
+            val close = TextView(this).apply {
+                text = "✕"
+                textSize = 12f
+                setTextColor(colorOf(R.color.muted))
+                setPadding((4 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
+                contentDescription = getString(R.string.menu_close_tab)
+                setOnClickListener { closeTab(i) }
+            }
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                if (cur) setBackgroundColor(colorOf(R.color.selection))
+                addView(label)
+                addView(close)
+            }
+            tabsBar.addView(box)
+            if (cur) tabsScroll.post { tabsScroll.scrollTo(maxOf(box.left - (40 * d).toInt(), 0), 0) }
+        }
     }
 
     private fun closeDocument() {
@@ -1022,6 +1161,131 @@ class MainActivity : Activity() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("JView", text))
         toast(msg)
+    }
+
+    // ---------------- «Поделиться» и «Открыть в другой программе» ----------------
+
+    private fun chooseShare() {
+        if (S.handle == 0L) {
+            toast(getString(R.string.open_first))
+            return
+        }
+        val sel = S.selected
+        val items = mutableListOf(getString(R.string.share_file) to { shareFile(false) })
+        if (sel != null) {
+            items += getString(R.string.share_node_text) to { shareNodeText(sel.node) }
+            items += getString(R.string.share_node_file) to { shareNodeFile(sel.node) }
+        }
+        items += getString(R.string.share_open_with) to { shareFile(true) }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.share_title)
+            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** Адрес открытого файла для другой программы: исходный content:// или файл из кэша через ShareProvider. */
+    private fun sharedFileUri(): Uri? {
+        val u = S.uri ?: return null
+        return when (u.scheme) {
+            "content" -> u
+            "file" -> {
+                val f = java.io.File(u.path ?: return null)
+                if (f.canonicalPath.startsWith(cacheDir.canonicalPath)) ShareProvider.uriFor(this, f, S.name) else null
+            }
+            else -> null
+        }
+    }
+
+    private fun shareFile(view: Boolean) {
+        val uri = sharedFileUri() ?: run {
+            toast(getString(R.string.share_failed, S.name))
+            return
+        }
+        sendUri(uri, ShareProvider.mimeOf(S.name, S.format == "XML"), S.name, view)
+    }
+
+    private fun sendUri(uri: Uri, mime: String, name: String, view: Boolean) {
+        val i = if (view) {
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+        } else {
+            Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, name)
+            }
+        }
+        i.clipData = ClipData.newUri(contentResolver, name, uri)
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startChooser(i)
+    }
+
+    private fun startChooser(i: Intent) {
+        try {
+            startActivity(Intent.createChooser(i, getString(R.string.share_title)))
+        } catch (_: android.content.ActivityNotFoundException) {
+            toast(getString(R.string.no_app_for_share))
+        }
+    }
+
+    private fun shareNodeText(node: LongArray) {
+        val v = Native.copyValue(S.handle, node, COPY_MAX)
+        if (v == null) {
+            // слишком большой для сообщения — отправляем файлом
+            toast(getString(R.string.value_too_big))
+            shareNodeFile(node)
+            return
+        }
+        startChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, v)
+            putExtra(Intent.EXTRA_SUBJECT, Native.path(S.handle, node))
+        })
+    }
+
+    /** Узел с отступами — во временный файл, затем «Поделиться». */
+    private fun shareNodeFile(node: LongArray) {
+        val h = S.handle
+        if (S.saving) {
+            toast(getString(R.string.save_busy))
+            return
+        }
+        val xml = S.format == "XML"
+        val name = Native.key(h, node).ifEmpty { "node" }.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").take(60) + if (xml) ".xml" else ".json"
+        val dir = java.io.File(cacheDir, "share").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() } // прошлые отправки уже прочитаны
+        val f = java.io.File(dir, name)
+        val pfd = try {
+            ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
+        } catch (e: Exception) {
+            toast(getString(R.string.share_failed, e.message ?: ""))
+            return
+        }
+        S.saving = true
+        showProgress(0)
+        status.text = getString(R.string.share_preparing, 0)
+        val fd = pfd.detachFd()
+        S.exec.execute {
+            var err: String? = null
+            try {
+                Native.export(h, node, 0, fd, Progress { _, d, t ->
+                    val pm = if (t > 0) (minOf(d, t) * 1000 / t).toInt() else 0
+                    ui.post { current?.let { a -> a.showProgress(pm); a.status.text = a.getString(R.string.share_preparing, pm / 10) } }
+                    true
+                })
+            } catch (e: Throwable) {
+                err = e.message ?: e.toString()
+            }
+            ui.post {
+                S.saving = false
+                current?.let { a ->
+                    a.hideProgress()
+                    a.updateStatus()
+                    if (err != null) a.toast(a.getString(R.string.share_failed, err))
+                    else a.sendUri(ShareProvider.uriFor(a, f, name), ShareProvider.mimeOf(name, xml), name, false)
+                }
+            }
+        }
     }
 
     // ---------------- сохранение в файл ----------------
@@ -1595,7 +1859,7 @@ class MainActivity : Activity() {
         }
         AlertDialog.Builder(this)
             .setTitle(R.string.recent_files)
-            .setItems(list.map { it.second }.toTypedArray()) { _, i -> openUri(Uri.parse(list[i].first)) }
+            .setItems(list.map { it.second }.toTypedArray()) { _, i -> openInTab(Uri.parse(list[i].first)) }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
@@ -1662,6 +1926,7 @@ class MainActivity : Activity() {
         btnStop.visibility = if (S.searchRunning) View.VISIBLE else View.GONE
         hitsTitle.text = S.hitsTitle
         if (hasDoc) title = S.name else if (!S.busy) title = "JView"
+        updateTabs()
         updateSearchHint()
 
         val recent = loadRecent()

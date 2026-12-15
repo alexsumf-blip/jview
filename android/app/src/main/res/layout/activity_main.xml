@@ -79,6 +79,22 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Вкладки: видны, когда открыто больше одного файла -->
+    <HorizontalScrollView
+        android:id="@+id/tabs_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/panel"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/tabs_bar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
     <TextView
         android:id="@+id/status"
         android:layout_width="match_parent"
