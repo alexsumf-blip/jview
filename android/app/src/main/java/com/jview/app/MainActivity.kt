@@ -127,7 +127,7 @@ class MainActivity : Activity() {
         tree.setOnItemLongClickListener { _, _, pos, _ ->
             select(pos)
             S.visible.getOrNull(pos)?.let { S.visit(it.offset) }
-            S.visible.getOrNull(pos)?.let { showValue(it) }
+            S.visible.getOrNull(pos)?.let { if (S.editing) showEdit(it) else showValue(it) }
             true
         }
 
@@ -304,6 +304,7 @@ class MainActivity : Activity() {
         menuInflater.inflate(R.menu.main, menu)
         menu.findItem(R.id.action_watch)?.isChecked = S.watch
         menu.findItem(R.id.action_decode_unicode)?.isChecked = Settings.decodeUnicode(this)
+        menu.findItem(R.id.action_edit_mode)?.isChecked = S.editing
         return true
     }
 
@@ -345,6 +346,8 @@ class MainActivity : Activity() {
                 Settings.setDecodeUnicode(this, on)
                 item.isChecked = on
             }
+            R.id.action_edit_mode -> toggleEditing(item)
+            R.id.action_undo_edit -> undoEdit()
             R.id.action_about -> about()
             else -> return super.onOptionsItemSelected(item)
         }
@@ -357,6 +360,8 @@ class MainActivity : Activity() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
+            // право записи — для режима редактирования
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
         try {
             @Suppress("DEPRECATION")
@@ -394,9 +399,14 @@ class MainActivity : Activity() {
         }
         if (requestCode == REQ_OPEN && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
+            // запись нужна для режима редактирования; если её не дали — только чтение
             try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             } catch (_: Exception) {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {
+                }
             }
             openInTab(uri)
         }
@@ -1044,6 +1054,8 @@ class MainActivity : Activity() {
         if (it.hasKids) {
             if (it.expanded) S.collapseAt(pos) else S.expandAt(pos)
             treeAdapter.notifyDataSetChanged()
+        } else if (S.editing) {
+            showEdit(it)
         } else {
             showValue(it)
         }
@@ -1283,6 +1295,214 @@ class MainActivity : Activity() {
                     a.updateStatus()
                     if (err != null) a.toast(a.getString(R.string.share_failed, err))
                     else a.sendUri(ShareProvider.uriFor(a, f, name), ShareProvider.mimeOf(name, xml), name, false)
+                }
+            }
+        }
+    }
+
+    // ---------------- режим редактирования ----------------
+
+    private fun toggleEditing(item: MenuItem) {
+        val on = !S.editing
+        if (on && S.handle != 0L) {
+            Native.editCheck(S.handle)?.let { msg ->
+                AlertDialog.Builder(this).setTitle(R.string.menu_edit_mode).setMessage(msg).setPositiveButton(R.string.ok, null).show()
+                return
+            }
+        }
+        S.editing = on
+        item.isChecked = on
+        toast(getString(if (on) R.string.edit_mode_on else R.string.edit_mode_off))
+    }
+
+    /** Окно правки узла: текст значения, «Записать», «Ещё…» (переименовать, удалить). */
+    private fun showEdit(item: Item) {
+        val h = S.handle
+        if (h == 0L) return
+        Native.editCheck(h)?.let { msg ->
+            AlertDialog.Builder(this).setTitle(R.string.menu_edit_mode).setMessage(msg).setPositiveButton(R.string.ok, null).show()
+            return
+        }
+        val info = try {
+            JSONObject(Native.editBegin(h, item.node))
+        } catch (e: Exception) {
+            toast(e.message ?: e.toString())
+            return
+        }
+        val path = Native.path(h, item.node)
+        val orig = info.optString("text")
+        val raw = info.optBoolean("raw")
+        val tooLarge = if (info.isNull("tooLarge")) null else info.optString("tooLarge")
+        val name = if (info.isNull("name")) null else info.optString("name")
+        val canDelete = info.optBoolean("canDelete")
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        val et = EditText(this).apply {
+            setText(orig)
+            typeface = Typeface.MONOSPACE
+            textSize = 13f
+            minLines = 3
+            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setHorizontallyScrolling(false)
+        }
+        val box = android.widget.FrameLayout(this).apply {
+            setPadding(pad, pad / 2, pad, 0)
+            addView(et)
+        }
+        val b = AlertDialog.Builder(this).setTitle(path)
+        if (tooLarge != null) b.setMessage(tooLarge) else {
+            b.setView(box)
+            b.setPositiveButton(R.string.edit_write) { _, _ -> applyEdit(item.node, 0, et.text.toString(), raw, orig) }
+        }
+        b.setNegativeButton(R.string.cancel, null)
+        if (name != null || canDelete) {
+            b.setNeutralButton(R.string.edit_more) { _, _ ->
+                val acts = ArrayList<Pair<String, () -> Unit>>()
+                if (name != null) acts += getString(R.string.edit_rename) to { askRename(item, name) }
+                if (canDelete) acts += getString(R.string.edit_delete) to { confirmDelete(item, path) }
+                AlertDialog.Builder(this).setTitle(path)
+                    .setItems(acts.map { a -> a.first }.toTypedArray()) { _, w -> acts[w].second() }
+                    .setNegativeButton(R.string.cancel, null).show()
+            }
+        }
+        b.show()
+    }
+
+    private fun askRename(item: Item, name: String) {
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        val et = EditText(this).apply {
+            setText(name)
+            isSingleLine = true
+            selectAll()
+        }
+        val box = android.widget.FrameLayout(this).apply {
+            setPadding(pad, pad / 2, pad, 0)
+            addView(et)
+        }
+        AlertDialog.Builder(this).setTitle(R.string.edit_rename).setView(box)
+            .setPositiveButton(R.string.edit_write) { _, _ -> applyEdit(item.node, 1, et.text.toString(), false, name) }
+            .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun confirmDelete(item: Item, path: String) {
+        AlertDialog.Builder(this).setTitle(R.string.edit_delete).setMessage(getString(R.string.edit_delete_confirm, path))
+            .setPositiveButton(R.string.edit_delete) { _, _ -> applyEdit(item.node, 2, "", false, null) }
+            .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun applyEdit(node: LongArray, op: Int, text: String, raw: Boolean, orig: String?) {
+        if (op != 2 && text == orig) {
+            toast(getString(R.string.edit_nothing))
+            return
+        }
+        val patch = try {
+            Native.editMake(S.handle, node, op, text, raw)
+        } catch (e: Exception) {
+            AlertDialog.Builder(this).setTitle(R.string.menu_edit_mode).setMessage(e.message ?: e.toString())
+                .setPositiveButton(R.string.ok, null).show()
+            return
+        } ?: return
+        writeEdit(patch, false)
+    }
+
+    private fun undoEdit() {
+        val u = S.uri?.toString()
+        val last = S.undo.lastOrNull()
+        if (u == null || last == null || last.first != u) {
+            toast(getString(R.string.edit_no_undo))
+            return
+        }
+        S.undo.removeAt(S.undo.size - 1)
+        writeEdit(last.second, true)
+    }
+
+    /**
+     * Записать правку: документ с заменой — во временный файл, затем закрыть
+     * документ, скопировать временный файл на место исходного и открыть заново.
+     * Если записать в исходный файл нельзя (нет прав), открывается изменённая копия.
+     */
+    private fun writeEdit(patch: ByteArray, isUndo: Boolean) {
+        val h = S.handle
+        val uri = S.uri ?: return
+        if (h == 0L || S.busy || S.saving) {
+            toast(getString(R.string.tab_busy))
+            if (isUndo) S.undo.add(uri.toString() to patch)
+            return
+        }
+        val anchor = if (patch.size >= 8) java.nio.ByteBuffer.wrap(patch, 0, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN).long else -1L
+        val dir = java.io.File(cacheDir, "edit").apply { mkdirs() }
+        val tmp = java.io.File(dir, "edit-${System.currentTimeMillis()}")
+        val pfd = try {
+            ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
+        } catch (e: Exception) {
+            toast(getString(R.string.save_failed, e.message ?: ""))
+            return
+        }
+        val name = S.name
+        S.saving = true
+        showProgress(0)
+        status.text = getString(R.string.edit_writing, 0)
+        val fd = pfd.detachFd()
+        S.exec.execute {
+            var inv: ByteArray? = null
+            var err: String? = null
+            try {
+                inv = Native.editWrite(h, patch, fd, Progress { _, d, t ->
+                    val pm = if (t > 0) (minOf(d, t) * 1000 / t).toInt() else 0
+                    ui.post { current?.let { a -> a.showProgress(pm); a.status.text = a.getString(R.string.edit_writing, pm / 10) } }
+                    true
+                })
+            } catch (e: Throwable) {
+                err = e.message ?: e.toString()
+            }
+            ui.post {
+                val a = current
+                if (err != null || inv == null) {
+                    S.saving = false
+                    tmp.delete()
+                    a?.hideProgress()
+                    a?.updateStatus()
+                    if (isUndo) S.undo.add(uri.toString() to patch)
+                    if (a != null) AlertDialog.Builder(a).setTitle(R.string.menu_edit_mode)
+                        .setMessage(a.getString(R.string.edit_failed, err ?: "")).setPositiveButton(R.string.ok, null).show()
+                    return@post
+                }
+                // закрыть документ (ядро снимает отображение файла), потом заменить файл
+                a?.closeDocument()
+                S.exec.execute {
+                    val written = try {
+                        val out = contentResolver.openFileDescriptor(uri, "wt") ?: throw java.io.IOException()
+                        ParcelFileDescriptor.AutoCloseOutputStream(out).use { o -> tmp.inputStream().use { i -> i.copyTo(o, 1 shl 20) } }
+                        true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    ui.post {
+                        S.saving = false
+                        val target = if (written) {
+                            tmp.delete()
+                            uri
+                        } else {
+                            Uri.fromFile(tmp)
+                        }
+                        if (!isUndo && inv!!.size <= 64 shl 20) {
+                            S.undo.add(target.toString() to inv!!)
+                            if (S.undo.size > 100) S.undo.removeAt(0)
+                        }
+                        current?.let { b ->
+                            b.hideProgress()
+                            if (!written) {
+                                S.pendingTextName = "$name *"
+                                AlertDialog.Builder(b).setTitle(R.string.menu_edit_mode).setMessage(R.string.edit_no_write_access)
+                                    .setPositiveButton(R.string.ok, null).show()
+                            } else {
+                                b.toast(b.getString(if (isUndo) R.string.edit_undone else R.string.edit_written))
+                            }
+                            S.afterOpen = if (anchor >= 0) anchor else -3L
+                            b.openUri(target)
+                        }
+                    }
                 }
             }
         }

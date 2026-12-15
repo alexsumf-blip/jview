@@ -5,6 +5,7 @@ use crate::theme::{self, dark};
 
 mod tablewin;
 mod tabs;
+mod editing;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
@@ -84,6 +85,11 @@ const CMD_TAB_NEW: u16 = 1600;
 const CMD_TAB_CLOSE: u16 = 1601;
 const CMD_TAB_NEXT: u16 = 1602;
 const CMD_TAB_PREV: u16 = 1603;
+const CMD_EDIT_MODE: u16 = 1700;
+const CMD_EDIT_VALUE: u16 = 1701;
+const CMD_EDIT_RENAME: u16 = 1702;
+const CMD_EDIT_DELETE: u16 = 1703;
+const CMD_EDIT_UNDO: u16 = 1704;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -109,6 +115,8 @@ const WM_SAVE_PROGRESS: u32 = WM_APP + 5;
 const WM_SAVE_DONE: u32 = WM_APP + 6;
 const WM_STATS_PROGRESS: u32 = WM_APP + 7;
 const WM_STATS_DONE: u32 = WM_APP + 8;
+const WM_EDIT_PROGRESS: u32 = WM_APP + 17;
+const WM_EDIT_DONE: u32 = WM_APP + 18;
 
 const SPLITTER: i32 = 5;
 const VALUE_MAX_BYTES: usize = 2 << 20;
@@ -279,6 +287,13 @@ struct App {
     start: Cell<HWND>,
     /// Файлы, которые ждут открытия (перетащили несколько сразу).
     pending_open: RefCell<std::collections::VecDeque<PathBuf>>,
+    /// Режим редактирования (по умолчанию выключен) и что правится сейчас.
+    editing: Cell<bool>,
+    edit_session: RefCell<editing::Session>,
+    edit_job: editing::Job,
+    /// Отмена правок: (файл, обратная правка).
+    undo: RefCell<Vec<(PathBuf, jview_core::edit::Patch)>>,
+    menu_edit: Cell<HMENU>,
 }
 
 thread_local! {
@@ -478,6 +493,11 @@ pub fn run() {
             tabbar: Cell::new(std::ptr::null_mut()),
             start: Cell::new(std::ptr::null_mut()),
             pending_open: RefCell::new(std::collections::VecDeque::new()),
+            editing: Cell::new(false),
+            edit_session: RefCell::new(Default::default()),
+            edit_job: Arc::new(Mutex::new(None)),
+            undo: RefCell::new(Vec::new()),
+            menu_edit: Cell::new(std::ptr::null_mut()),
         });
         i18n::set_lang(effective_lang(&a.settings.borrow()));
         {
@@ -542,6 +562,9 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_RIGHT, cmd: CMD_FORWARD },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'T' as u16, cmd: CMD_TABLE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'N' as u16, cmd: CMD_TAB_NEW },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'E' as u16, cmd: CMD_EDIT_MODE },
+            ACCEL { fVirt: FVIRTKEY, key: VK_F2, cmd: CMD_EDIT_VALUE },
+            ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F2, cmd: CMD_EDIT_RENAME },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'W' as u16, cmd: CMD_TAB_CLOSE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_F4, cmd: CMD_TAB_CLOSE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_TAB, cmd: CMD_TAB_NEXT },
@@ -561,6 +584,34 @@ pub fn run() {
                 if msg.wParam == VK_ESCAPE as usize {
                     stop_search(&a);
                     SetFocus(a.tree.get());
+                    continue;
+                }
+            }
+            // правка в панели значения: Ctrl+Enter — записать, Esc — вернуть
+            if msg.message == WM_KEYDOWN && msg.hwnd == a.value.get() && a.editing.get() {
+                let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                if msg.wParam == VK_RETURN as usize && ctrl {
+                    editing::apply(&a);
+                    continue;
+                }
+                if msg.wParam == VK_ESCAPE as usize {
+                    editing::revert(&a);
+                    SetFocus(a.tree.get());
+                    continue;
+                }
+                if msg.wParam == b'A' as usize && ctrl {
+                    send(a.value.get(), EM_SETSEL, 0, -1);
+                    continue;
+                }
+            }
+            // в дереве при правке: Delete — удалить узел, Ctrl+Z — отменить правку
+            if msg.message == WM_KEYDOWN && msg.hwnd == a.tree.get() && a.editing.get() {
+                if msg.wParam == VK_DELETE as usize {
+                    editing::delete(&a);
+                    continue;
+                }
+                if msg.wParam == b'Z' as usize && GetKeyState(VK_CONTROL as i32) < 0 {
+                    editing::undo(&a);
                     continue;
                 }
             }
@@ -1117,6 +1168,13 @@ unsafe fn build_menu(a: &App) {
         add(edit, CMD_PREV, &tr!("Попередній збіг\tShift+F3", "Предыдущее совпадение\tShift+F3", "Previous match\tShift+F3"));
         sep(edit);
         add(edit, CMD_GOTO_ERROR, &tr!("Перейти до &помилки у файлі", "Перейти к &ошибке в файле", "Go to &error in file"));
+        sep(edit);
+        add(edit, CMD_EDIT_MODE, &tr!("Режим р&едагування\tCtrl+E", "Режим р&едактирования\tCtrl+E", "Editing &mode\tCtrl+E"));
+        add(edit, CMD_EDIT_VALUE, &tr!("Змінити з&начення\tF2", "Изменить з&начение\tF2", "Edit &value\tF2"));
+        add(edit, CMD_EDIT_RENAME, &tr!("Перей&менувати\tShift+F2", "Переи&меновать\tShift+F2", "Re&name\tShift+F2"));
+        add(edit, CMD_EDIT_DELETE, &tr!("Ви&далити вузол\tDelete", "У&далить узел\tDelete", "&Delete node\tDelete"));
+        add(edit, CMD_EDIT_UNDO, &tr!("С&касувати правку\tCtrl+Z", "&Отменить правку\tCtrl+Z", "&Undo edit\tCtrl+Z"));
+        a.menu_edit.set(edit);
         popup(bar, edit, &tr!("&Редагування", "&Правка", "&Edit"));
 
         let view = CreatePopupMenu();
@@ -1201,6 +1259,7 @@ unsafe fn update_enc_menu(a: &App) {
         CheckMenuItem(a.menu_assoc.get(), CMD_ASSOC_MENU as u32, ck(crate::assoc::has_context_menu()));
         let st = a.settings.borrow();
         CheckMenuItem(a.menu_view.get(), CMD_DECODE_UNICODE as u32, ck(st.decode_unicode));
+        CheckMenuItem(a.menu_edit.get(), CMD_EDIT_MODE as u32, ck(a.editing.get()));
         CheckMenuItem(a.menu_lang.get(), CMD_LANG_AUTO as u32, ck(st.lang.is_none()));
         for (i, l) in Lang::ALL.iter().enumerate() {
             CheckMenuItem(a.menu_lang.get(), (CMD_LANG_BASE + i as u16) as u32, ck(st.lang == Some(*l)));
@@ -1661,9 +1720,14 @@ unsafe fn on_selchanged(a: &App) {
         let Some(doc) = a.doc() else { return };
         let Some(n) = selected_node(a) else { return };
         let v = doc.view();
-        let decode = a.settings.borrow().decode_unicode;
-        let text = crlf(&outline::value_text_ex(&v, &n, VALUE_MAX_BYTES, decode));
-        set_text(a.value.get(), &text);
+        if a.editing.get() {
+            editing::prepare(a, &doc, &n);
+        } else {
+            let decode = a.settings.borrow().decode_unicode;
+            let text = crlf(&outline::value_text_ex(&v, &n, VALUE_MAX_BYTES, decode));
+            set_text(a.value.get(), &text);
+            editing::readonly(a);
+        }
         a.set_status(0, &outline::node_path(&v, &n));
         a.set_status(1, &outline::describe(&v, &n));
     }
@@ -2865,6 +2929,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     CMD_TAB_NEW => tabs::new_tab(&a),
+                    CMD_EDIT_MODE => editing::toggle(&a),
+                    CMD_EDIT_VALUE => editing::focus_value(&a),
+                    CMD_EDIT_RENAME => editing::start_rename(&a),
+                    CMD_EDIT_DELETE => editing::delete(&a),
+                    CMD_EDIT_UNDO => editing::undo(&a),
                     CMD_TAB_CLOSE => tabs::close_current(&a),
                     CMD_TAB_NEXT => tabs::step(&a, 1),
                     CMD_TAB_PREV => tabs::step(&a, -1),
@@ -2946,6 +3015,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         create_value_edit(&a);
                         layout(&a);
                         apply_theme(&a);
+                        if a.editing.get() {
+                            on_selchanged(&a);
+                        }
                     }
                     CMD_ABOUT => message(
                         &a,
@@ -3106,6 +3178,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_SAVE_DONE => {
                 on_save_done(&a);
+                0
+            }
+            WM_EDIT_PROGRESS => {
+                editing::on_progress(&a, wp);
+                0
+            }
+            WM_EDIT_DONE => {
+                editing::on_done(&a);
                 0
             }
             WM_STATS_PROGRESS => {

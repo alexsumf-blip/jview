@@ -822,3 +822,107 @@ pub extern "system" fn Java_com_jview_app_Native_tableCsv<'l>(mut env: JNIEnv<'l
         }
     }
 }
+
+// ---------- правка ----------
+
+/// null — документ можно править, иначе причина.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_editCheck<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong) -> jstring {
+    let Some(s) = session(h) else { return std::ptr::null_mut() };
+    match jview_core::edit::check_document(&s.doc) {
+        Ok(()) => std::ptr::null_mut(),
+        Err(e) => ret_str(&mut env, &e),
+    }
+}
+
+/// {"text":"…","raw":true,"name":"…"|null,"canDelete":true,"tooLarge":"…"|null}; ошибка — исключение.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_editBegin<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, h: jlong, node: JLongArray<'l>) -> jstring {
+    match with_node(&mut env, h, &node, jview_core::edit::begin) {
+        Some(Ok(e)) => {
+            let mut out = String::from("{\"text\":");
+            json_str(&mut out, &e.text);
+            out.push_str(&format!(",\"raw\":{},\"canDelete\":{},\"name\":", e.raw, e.can_delete));
+            match &e.name {
+                Some(n) => json_str(&mut out, n),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"tooLarge\":");
+            match &e.too_large {
+                Some(n) => json_str(&mut out, n),
+                None => out.push_str("null"),
+            }
+            out.push('}');
+            ret_str(&mut env, &out)
+        }
+        Some(Err(e)) => {
+            throw(&mut env, &e);
+            std::ptr::null_mut()
+        }
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Правка узла: op 0 — новое значение, 1 — новое имя, 2 — удалить. Возвращает правку (байты).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_editMake<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    h: jlong,
+    node: JLongArray<'l>,
+    op: jint,
+    text: JString<'l>,
+    raw: jboolean,
+) -> jni::sys::jbyteArray {
+    let text = jstr(&mut env, &text).unwrap_or_default();
+    let r = with_node(&mut env, h, &node, |v, n| match op {
+        0 => jview_core::edit::set_value(v, n, &text, raw != 0),
+        1 => jview_core::edit::rename(v, n, text.trim()),
+        _ => jview_core::edit::delete(v, n),
+    });
+    match r {
+        Some(Ok(p)) => env.byte_array_from_slice(&p.to_bytes()).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Some(Err(e)) => {
+            throw(&mut env, &e);
+            std::ptr::null_mut()
+        }
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Записать документ с правкой в fd. Возвращает обратную правку (для отмены).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_editWrite<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    h: jlong,
+    patch: jni::objects::JByteArray<'l>,
+    fd: jint,
+    listener: JObject<'l>,
+) -> jni::sys::jbyteArray {
+    use std::io::Write;
+    // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let Some(s) = session(h) else { return std::ptr::null_mut() };
+    let bytes = env.convert_byte_array(&patch).unwrap_or_default();
+    let Some(p) = jview_core::edit::Patch::from_bytes(&bytes) else {
+        throw(&mut env, "bad patch");
+        return std::ptr::null_mut();
+    };
+    let mut w = std::io::BufWriter::with_capacity(4 << 20, file);
+    let r = jview_core::edit::write(&s.doc, &p, &mut w, &mut |d, t| call_progress(&mut env, &listener, 9, d, t)).and_then(|inv| {
+        w.flush()?;
+        Ok(inv)
+    });
+    match r {
+        Ok(Some(inv)) => env.byte_array_from_slice(&inv.to_bytes()).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Ok(None) => {
+            throw(&mut env, "cancelled");
+            std::ptr::null_mut()
+        }
+        Err(e) => {
+            throw(&mut env, &e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
