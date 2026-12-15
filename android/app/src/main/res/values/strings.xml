@@ -93,6 +93,7 @@
     <string name="csv_export">Export to CSV</string>
     <string name="csv_excel">CSV for Excel (; separator)</string>
     <string name="csv_comma">CSV (, separator)</string>
+    <string name="csv_progress">Exporting to CSV… %1$d%%</string>
     <string name="csv_saved">CSV saved: %1$s</string>
     <string name="csv_failed">Could not save CSV: %1$s</string>
     <string name="scope_query">JSONPath / XPath query</string>

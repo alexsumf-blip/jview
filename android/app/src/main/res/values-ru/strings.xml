@@ -93,6 +93,7 @@
     <string name="csv_export">Экспорт в CSV</string>
     <string name="csv_excel">CSV для Excel (разделитель ;)</string>
     <string name="csv_comma">CSV (разделитель ,)</string>
+    <string name="csv_progress">Экспорт в CSV… %1$d%%</string>
     <string name="csv_saved">CSV сохранён: %1$s</string>
     <string name="csv_failed">Не удалось сохранить CSV: %1$s</string>
     <string name="scope_query">Запрос JSONPath / XPath</string>

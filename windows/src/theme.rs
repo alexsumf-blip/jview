@@ -30,6 +30,8 @@ pub mod dark {
     pub const HOT: u32 = rgb(65, 65, 65);
     pub const GRAYED: u32 = rgb(130, 130, 130);
     pub const LINE: u32 = rgb(85, 85, 85);
+    /// Заполнение полоски прогресса.
+    pub const ACCENT: u32 = rgb(56, 132, 214);
 }
 
 fn wide(s: &str) -> Vec<u16> {

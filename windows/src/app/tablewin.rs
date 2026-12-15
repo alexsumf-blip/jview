@@ -7,6 +7,7 @@ use jview_core::table::Table;
 const ID_TLIST: i32 = 300;
 const ID_TLABEL: i32 = 301;
 const ID_TCSV: i32 = 302;
+const ID_TPROG: i32 = 303;
 const WM_CSV_PROGRESS: u32 = WM_APP + 21;
 const WM_CSV_DONE: u32 = WM_APP + 22;
 /// Сколько символов показывать в ячейке.
@@ -17,6 +18,8 @@ struct TableWin {
     list: HWND,
     label: HWND,
     btn: HWND,
+    /// Полоска прогресса выгрузки в CSV (видна во время выгрузки).
+    prog: HWND,
     doc: Arc<Document>,
     table: Table,
     title: String,
@@ -135,6 +138,9 @@ unsafe fn create(a: &App, doc: Arc<Document>, table: Table, title: String) {
         send(list, LVM_SETITEMCOUNT, table.rows().min(i32::MAX as u64) as usize, 0);
         let label = mk(0, WC_STATICW, "", 0x200 /* SS_CENTERIMAGE */ | 0x4000 /* SS_ENDELLIPSIS */, ID_TLABEL);
         let btn = mk(0, WC_BUTTONW, &tr!("Експорт у CSV…", "Экспорт в CSV…", "Export to CSV…"), WS_TABSTOP | BS_PUSHBUTTON as u32, ID_TCSV);
+        let prog = mk(0, PROGRESS_CLASSW, "", 0, ID_TPROG);
+        send(prog, PBM_SETRANGE32, 0, 1000);
+        ShowWindow(prog, SW_HIDE);
         if a.dark.get() {
             theme::allow_dark(hwnd, true);
             theme::title_bar(hwnd, true);
@@ -156,6 +162,7 @@ unsafe fn create(a: &App, doc: Arc<Document>, table: Table, title: String) {
                 list,
                 label,
                 btn,
+                prog,
                 doc,
                 table,
                 title,
@@ -181,7 +188,10 @@ unsafe fn layout_table(a: &App, hwnd: HWND) {
             if let Some(tw) = t.borrow().as_ref() {
                 MoveWindow(tw.list, 0, 0, w, (h - bar).max(0), 1);
                 let bw = a.s(150);
-                MoveWindow(tw.label, pad * 2, h - bar + pad, (w - bw - pad * 5).max(0), bar - pad * 2, 1);
+                // во время выгрузки справа от надписи — полоска прогресса
+                let pw = if tw.exporting { a.s(160) } else { 0 };
+                MoveWindow(tw.label, pad * 2, h - bar + pad, (w - bw - pw - pad * 6).max(0), bar - pad * 2, 1);
+                MoveWindow(tw.prog, w - bw - pw - pad * 3, h - bar + pad * 2, pw, bar - pad * 4, 1);
                 MoveWindow(tw.btn, w - bw - pad * 2, h - bar + pad, bw, bar - pad * 2, 1);
             }
         });
@@ -261,8 +271,11 @@ unsafe fn export_csv(a: &App, hwnd: HWND) {
             if let Some(w) = t.borrow_mut().as_mut() {
                 w.exporting = true;
                 EnableWindow(w.btn, 0);
+                send(w.prog, PBM_SETPOS, 0, 0);
+                ShowWindow(w.prog, SW_SHOW);
             }
         });
+        layout_table(a, hwnd);
         let _ = a;
         let h = hwnd as isize;
         std::thread::spawn(move || {
@@ -315,6 +328,7 @@ unsafe extern "system" fn table_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 TW.with(|t| {
                     if let Some(w) = t.borrow().as_ref() {
                         set_text(w.label, &tr!("Експорт у CSV… {pct}%", "Экспорт в CSV… {pct}%", "Exporting to CSV… {pct}%"));
+                        send(w.prog, PBM_SETPOS, wp, 0);
                     }
                 });
                 0
@@ -325,9 +339,11 @@ unsafe extern "system" fn table_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                     let w = b.as_mut()?;
                     w.exporting = false;
                     EnableWindow(w.btn, 1);
+                    ShowWindow(w.prog, SW_HIDE);
                     let r = w.csv_result.lock().unwrap().take()?;
                     Some((w.label, r))
                 });
+                layout_table(&a, hwnd);
                 if let Some((label, (out, r))) = res {
                     let shown = out.display();
                     match r {
