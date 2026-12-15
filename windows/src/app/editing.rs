@@ -263,7 +263,7 @@ fn start_write(a: &Rc<App>, p: Patch, is_undo: bool) {
 
 pub(super) fn on_progress(a: &App, pm: usize) {
     let pct = pm / 10;
-    a.set_status(2, &tr!("Запис правки… {pct}%", "Запись правки… {pct}%", "Writing the edit… {pct}%"));
+    a.set_progress(2, &tr!("Запис правки… {pct}%", "Запись правки… {pct}%", "Writing the edit… {pct}%"), pm);
 }
 
 pub(super) fn on_done(a: &Rc<App>) {

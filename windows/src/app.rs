@@ -260,6 +260,8 @@ struct App {
     br_panel: Cell<HBRUSH>,
     br_hot: Cell<HBRUSH>,
     status_texts: RefCell<Vec<String>>,
+    /// Полоска прогресса в части строки состояния (в тысячных), рядом с процентами.
+    status_progress: RefCell<Vec<Option<u32>>>,
 
     diff: RefCell<Option<DiffView>>,
     diff_job: DiffJob,
@@ -316,8 +318,20 @@ impl App {
     }
 
     fn set_status(&self, part: usize, text: &str) {
+        self.set_status_ex(part, text, None);
+    }
+
+    /// Текст с процентами и полоской прогресса рядом (`permille` — 0…1000).
+    fn set_progress(&self, part: usize, text: &str, permille: usize) {
+        self.set_status_ex(part, text, Some(permille.min(1000) as u32));
+    }
+
+    fn set_status_ex(&self, part: usize, text: &str, permille: Option<u32>) {
         if let Some(t) = self.status_texts.borrow_mut().get_mut(part) {
             *t = text.to_string();
+        }
+        if let Some(p) = self.status_progress.borrow_mut().get_mut(part) {
+            *p = permille;
         }
         unsafe { send(self.status.get(), SB_SETTEXTW, part | SBT_OWNERDRAW as usize, part as isize) };
     }
@@ -483,6 +497,7 @@ pub fn run() {
             br_panel: Cell::new(std::ptr::null_mut()),
             br_hot: Cell::new(std::ptr::null_mut()),
             status_texts: RefCell::new(vec![String::new(); 5]),
+            status_progress: RefCell::new(vec![None; 5]),
             saving: Cell::new(false),
             save_result: Arc::new(Mutex::new(None)),
             stats_running: Cell::new(false),
@@ -2421,8 +2436,9 @@ fn on_search_update(a: &App, done: bool) {
             select_result(a, 0);
         }
     } else {
-        let pct = if t > 0 { d * 100 / t } else { 0 };
-        a.set_status(2, &tr!("Пошук… {pct}%, знайдено {n}", "Поиск… {pct}%, найдено {n}", "Searching… {pct}%, found {n}"));
+        let pm = if t > 0 { d.min(t) * 1000 / t } else { 0 };
+        let pct = pm / 10;
+        a.set_progress(2, &tr!("Пошук… {pct}%, знайдено {n}", "Поиск… {pct}%, найдено {n}", "Searching… {pct}%, found {n}"), pm as usize);
     }
 }
 
@@ -2783,6 +2799,39 @@ fn show_diff(a: &App, i: usize) {
     unsafe { set_text(a.value.get(), &crlf(&text)) };
 }
 
+/// Полоска прогресса справа в части строки состояния; `rc` сужается до места под текст.
+unsafe fn draw_progress_bar(a: &App, hdc: HDC, rc: &mut RECT, permille: u32) {
+    unsafe {
+        let width = rc.right - rc.left;
+        let bar_w = a.s(110).min(width / 3);
+        if bar_w < a.s(24) {
+            return;
+        }
+        let h = (rc.bottom - rc.top).min(a.s(12));
+        let top = rc.top + (rc.bottom - rc.top - h) / 2;
+        let frame = RECT { left: rc.right - bar_w, top, right: rc.right, bottom: top + h };
+        let (border, track, fill) = if a.dark.get() {
+            (dark::LINE, dark::BG, dark::ACCENT)
+        } else {
+            (GetSysColor(COLOR_BTNSHADOW), GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_HIGHLIGHT))
+        };
+        let br = CreateSolidBrush(border);
+        FillRect(hdc, &frame, br);
+        DeleteObject(br as HGDIOBJ);
+        let inner = RECT { left: frame.left + 1, top: frame.top + 1, right: frame.right - 1, bottom: frame.bottom - 1 };
+        let br = CreateSolidBrush(track);
+        FillRect(hdc, &inner, br);
+        DeleteObject(br as HGDIOBJ);
+        let done = RECT { right: inner.left + (inner.right - inner.left) * permille.min(1000) as i32 / 1000, ..inner };
+        if done.right > done.left {
+            let br = CreateSolidBrush(fill);
+            FillRect(hdc, &done, br);
+            DeleteObject(br as HGDIOBJ);
+        }
+        rc.right = frame.left - a.s(6);
+    }
+}
+
 // ---------- оконная процедура ----------
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
@@ -2813,12 +2862,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     return DefWindowProcW(hwnd, msg, wp, lp);
                 }
                 let text = a.status_texts.borrow().get(dis.itemData).cloned().unwrap_or_default();
+                let permille = a.status_progress.borrow().get(dis.itemData).copied().flatten();
                 let mut rc = dis.rcItem;
                 if a.dark.get() {
                     FillRect(dis.hDC, &rc, a.br_panel.get());
                 }
                 rc.left += a.s(4);
                 rc.right -= a.s(2);
+                if let Some(pm) = permille {
+                    draw_progress_bar(&a, dis.hDC, &mut rc, pm);
+                }
                 SetBkMode(dis.hDC, TRANSPARENT as i32);
                 SetTextColor(dis.hDC, if a.dark.get() { dark::PANEL_TEXT } else { GetSysColor(COLOR_BTNTEXT) });
                 // строка с нулём в конце: у пустого Vec «висячий» указатель, и Windows по нему читает
@@ -3145,7 +3198,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     3 => tr!("Розпакування", "Распаковка", "Unpacking"),
                     _ => tr!("Індексація", "Индексация", "Indexing"),
                 };
-                a.set_status(0, &format!("{phase}… {}%", lp / 10));
+                a.set_progress(0, &format!("{phase}… {}%", lp / 10), lp as usize);
                 0
             }
             WM_OPEN_DONE => {
@@ -3154,12 +3207,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_DIFF_PROGRESS => {
                 let pct = wp / 10;
-                a.set_status(2, &tr!("Порівняння… {pct}%", "Сравнение… {pct}%", "Comparing… {pct}%"));
+                a.set_progress(2, &tr!("Порівняння… {pct}%", "Сравнение… {pct}%", "Comparing… {pct}%"), wp);
                 0
             }
             WM_VALIDATE_PROGRESS => {
                 let pct = wp / 10;
-                a.set_status(2, &tr!("Перевірка за схемою… {pct}%", "Проверка по схеме… {pct}%", "Validating… {pct}%"));
+                a.set_progress(2, &tr!("Перевірка за схемою… {pct}%", "Проверка по схеме… {pct}%", "Validating… {pct}%"), wp);
                 0
             }
             WM_VALIDATE_DONE => {
@@ -3168,7 +3221,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_SCHEMA_PROGRESS => {
                 let pct = wp / 10;
-                a.set_status(2, &tr!("Створення схеми… {pct}%", "Создание схемы… {pct}%", "Generating schema… {pct}%"));
+                a.set_progress(2, &tr!("Створення схеми… {pct}%", "Создание схемы… {pct}%", "Generating schema… {pct}%"), wp);
                 0
             }
             WM_SCHEMA_DONE => {
@@ -3181,7 +3234,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_SAVE_PROGRESS => {
                 let pct = wp / 10;
-                a.set_status(2, &tr!("Збереження… {pct}%", "Сохранение… {pct}%", "Saving… {pct}%"));
+                a.set_progress(2, &tr!("Збереження… {pct}%", "Сохранение… {pct}%", "Saving… {pct}%"), wp);
                 0
             }
             WM_SAVE_DONE => {
@@ -3198,7 +3251,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_STATS_PROGRESS => {
                 let pct = wp / 10;
-                a.set_status(2, &tr!("Статистика… {pct}%", "Статистика… {pct}%", "Statistics… {pct}%"));
+                a.set_progress(2, &tr!("Статистика… {pct}%", "Статистика… {pct}%", "Statistics… {pct}%"), wp);
                 0
             }
             WM_STATS_DONE => {

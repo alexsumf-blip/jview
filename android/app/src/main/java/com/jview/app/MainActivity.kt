@@ -1880,7 +1880,15 @@ class MainActivity : Activity() {
             var err: String? = null
             try {
                 Native.tableCsv(h, fd, sep, sep == ';'.code, Progress { _, d, t ->
-                    ui.post { current?.let { a -> if (t > 0) a.showProgress((d * 1000 / t).toInt()) } }
+                    ui.post {
+                        current?.let { a ->
+                            if (t > 0) {
+                                val pm = (d * 1000 / t).toInt()
+                                a.showProgress(pm)
+                                a.status.text = a.getString(R.string.csv_progress, pm / 10)
+                            }
+                        }
+                    }
                     true
                 })
             } catch (e: Throwable) {
@@ -1889,6 +1897,7 @@ class MainActivity : Activity() {
             ui.post {
                 current?.let { a ->
                     a.hideProgress()
+                    a.status.text = if (err == null) a.getString(R.string.csv_saved, name) else a.getString(R.string.csv_failed, err)
                     if (err == null) a.toast(a.getString(R.string.csv_saved, name)) else a.toast(a.getString(R.string.csv_failed, err))
                 }
             }
