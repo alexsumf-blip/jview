@@ -69,6 +69,7 @@ const CMD_ABOUT: u16 = 1030;
 const CMD_DIFF: u16 = 1031;
 const CMD_VALIDATE: u16 = 1090;
 const CMD_REVALIDATE: u16 = 1091;
+const CMD_MAKE_SCHEMA: u16 = 1092;
 const CMD_WATCH: u16 = 1080;
 const CMD_SAVE_DOC: u16 = 1040;
 const CMD_SAVE_NODE: u16 = 1041;
@@ -101,6 +102,8 @@ const WM_DIFF_PROGRESS: u32 = WM_APP + 11;
 const WM_DIFF_DONE: u32 = WM_APP + 12;
 const WM_VALIDATE_PROGRESS: u32 = WM_APP + 13;
 const WM_VALIDATE_DONE: u32 = WM_APP + 14;
+const WM_SCHEMA_PROGRESS: u32 = WM_APP + 15;
+const WM_SCHEMA_DONE: u32 = WM_APP + 16;
 const TIMER_WATCH: usize = 1;
 const WM_SAVE_PROGRESS: u32 = WM_APP + 5;
 const WM_SAVE_DONE: u32 = WM_APP + 6;
@@ -252,6 +255,8 @@ struct App {
     diff_job: DiffJob,
     /// Проверка по схеме: найденные проблемы (показываются в нижнем списке).
     problems: RefCell<Option<Vec<validate::Problem>>>,
+    /// Создание схемы: результат фоновой работы (путь сохранённой схемы).
+    schema_job: Arc<Mutex<Option<Result<PathBuf, String>>>>,
     validate_job: Arc<Mutex<Option<Result<validate::Report, String>>>>,
     schema_path: RefCell<Option<PathBuf>>,
     diff_cancel: RefCell<Option<Arc<AtomicBool>>>,
@@ -450,6 +455,7 @@ pub fn run() {
             diff: RefCell::new(None),
             diff_job: Arc::new(Mutex::new(None)),
             problems: RefCell::new(None),
+            schema_job: Arc::new(Mutex::new(None)),
             validate_job: Arc::new(Mutex::new(None)),
             schema_path: RefCell::new(None),
             diff_cancel: RefCell::new(None),
@@ -1063,6 +1069,7 @@ unsafe fn build_menu(a: &App) {
         add(file, CMD_DIFF, &tr!("&Порівняти з іншим файлом…\tCtrl+Shift+D", "&Сравнить с другим файлом…\tCtrl+Shift+D", "&Compare with another file…\tCtrl+Shift+D"));
         add(file, CMD_VALIDATE, &tr!("Перевірити за с&хемою…\tCtrl+Shift+V", "Проверить по с&хеме…\tCtrl+Shift+V", "&Validate against schema…\tCtrl+Shift+V"));
         add(file, CMD_REVALIDATE, &tr!("Перевірити ще раз за тією ж схемою\tF7", "Проверить ещё раз по той же схеме\tF7", "Validate again with the same schema\tF7"));
+        add(file, CMD_MAKE_SCHEMA, &tr!("Створити с&хему за файлом…", "Создать с&хему по файлу…", "&Generate schema from file…"));
         let recent = CreatePopupMenu();
         popup(file, recent, &tr!("&Нещодавні файли", "&Недавние файлы", "Recent &files"));
         a.menu_recent.set(recent);
@@ -2502,6 +2509,98 @@ fn on_validate_done(a: &App) {
     }
 }
 
+// ---------- создание схемы по файлу ----------
+
+fn choose_schema_save(a: &App, suggested: &Path, xml: bool) -> Option<PathBuf> {
+    unsafe {
+        let mut buf = vec![0u16; 32768];
+        for (i, c) in suggested.as_os_str().to_string_lossy().encode_utf16().take(buf.len() - 1).enumerate() {
+            buf[i] = c;
+        }
+        let filter: Vec<u16> = if xml { "XSD (*.xsd)\0*.xsd\0\0".to_string() } else { "JSON Schema (*.json)\0*.json\0\0".to_string() }.encode_utf16().collect();
+        let ext = wide(if xml { "xsd" } else { "json" });
+        let title = wide(&tr!("Зберегти схему", "Сохранить схему", "Save schema"));
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = a.hwnd.get();
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrDefExt = ext.as_ptr();
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR;
+        if GetSaveFileNameW(&mut ofn) != 0 { Some(PathBuf::from(from_wide(&buf))) } else { None }
+    }
+}
+
+/// Файл → Создать схему по файлу: JSON Schema или XSD по всем данным документа.
+fn start_make_schema(a: &Rc<App>) {
+    let Some(doc) = a.doc() else {
+        message(a, &tr!("Спочатку відкрийте файл", "Сначала откройте файл", "Open a file first"), MB_ICONINFORMATION);
+        return;
+    };
+    if a.diff_cancel.borrow().is_some() {
+        return;
+    }
+    let src = a.path.borrow().clone().unwrap_or_default();
+    let xml = doc.index.xml;
+    let name = jview_core::infer::suggested_name(&src.display().to_string(), xml);
+    let suggested = src.parent().map(|d| d.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
+    let Some(out) = choose_schema_save(a, &suggested, xml) else { return };
+    stop_search(a);
+    let cancel = Arc::new(AtomicBool::new(false));
+    *a.diff_cancel.borrow_mut() = Some(cancel.clone());
+    unsafe { EnableWindow(a.btn_stop.get(), 1) };
+    let job = a.schema_job.clone();
+    let hwnd = a.hwnd.get() as isize;
+    let title = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    a.set_status(2, &tr!("Створення схеми…", "Создание схемы…", "Generating schema…"));
+    std::thread::spawn(move || {
+        let mut last = u64::MAX;
+        let r = jview_core::infer::infer(&doc.view(), &title, &mut |d, t| {
+            let pm = if t > 0 { d.min(t) * 1000 / t } else { 0 };
+            if pm / 10 != last / 10 {
+                last = pm;
+                unsafe { PostMessageW(hwnd as HWND, WM_SCHEMA_PROGRESS, pm as usize, 0) };
+            }
+            !cancel.load(Ordering::Relaxed)
+        })
+        .map_err(|_| tr!("зупинено", "остановлено", "stopped"))
+        .and_then(|text| std::fs::write(&out, text).map_err(|e| e.to_string()))
+        .map(|_| out);
+        *job.lock().unwrap() = Some(r);
+        unsafe { PostMessageW(hwnd as HWND, WM_SCHEMA_DONE, 0, 0) };
+    });
+}
+
+fn on_make_schema_done(a: &Rc<App>) {
+    let Some(r) = a.schema_job.lock().unwrap().take() else { return };
+    *a.diff_cancel.borrow_mut() = None;
+    unsafe { EnableWindow(a.btn_stop.get(), 0) };
+    match r {
+        Err(e) => {
+            a.set_status(2, &tr!("Схема: {e}", "Схема: {e}", "Schema: {e}"));
+            message(a, &tr!("Не вдалося створити схему:\n{e}", "Не удалось создать схему:\n{e}", "Could not generate the schema:\n{e}"), MB_ICONERROR);
+        }
+        Ok(p) => {
+            let shown = p.display().to_string();
+            a.set_status(2, &tr!("Схему збережено: {shown}", "Схема сохранена: {shown}", "Schema saved: {shown}"));
+            // F7 теперь проверяет по новой схеме
+            *a.schema_path.borrow_mut() = Some(p);
+            message(
+                a,
+                &tr!(
+                    "Схему збережено:\n{shown}\n\nЇї побудовано за всіма даними файлу: типи, обов’язкові поля, вкладеність, формати й переліки значень. Перегляньте її та за потреби поправте вручну.\n\nF7 — перевірити файл за цією схемою.",
+                    "Схема сохранена:\n{shown}\n\nОна построена по всем данным файла: типы, обязательные поля, вложенность, форматы и списки значений. Просмотрите её и при необходимости поправьте вручную.\n\nF7 — проверить файл по этой схеме.",
+                    "Schema saved:\n{shown}\n\nIt is built from all the data in the file: types, required fields, nesting, formats and value lists. Review it and adjust by hand if needed.\n\nPress F7 to validate the file against it."
+                ),
+                MB_ICONINFORMATION,
+            );
+        }
+    }
+}
+
 // ---------- сравнение двух файлов ----------
 
 fn start_diff(a: &Rc<App>) {
@@ -2815,6 +2914,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                         }
                     }
+                    CMD_MAKE_SCHEMA => start_make_schema(&a),
                     CMD_STATS => start_stats(&a),
                     CMD_BM_TOGGLE => toggle_bookmark(&a),
                     CMD_BACK => go_history(&a, false),
@@ -2984,6 +3084,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_VALIDATE_DONE => {
                 on_validate_done(&a);
+                0
+            }
+            WM_SCHEMA_PROGRESS => {
+                let pct = wp / 10;
+                a.set_status(2, &tr!("Створення схеми… {pct}%", "Создание схемы… {pct}%", "Generating schema… {pct}%"));
+                0
+            }
+            WM_SCHEMA_DONE => {
+                on_make_schema_done(&a);
                 0
             }
             WM_DIFF_DONE => {

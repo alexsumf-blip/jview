@@ -4,6 +4,7 @@
 //!   jview-cli find FILE ТЕКСТ [-i] [-r] [-w] [--keys|--values|--query] [--max N]
 //!   jview-cli diff FILE1 FILE2 [--max N]
 //!   jview-cli validate FILE SCHEMA [--max N]
+//!   jview-cli schema FILE [OUT]
 //!   jview-cli gen FILE МЕГАБАЙТ [records|tiny|ndjson|xml]
 //!   jview-cli save FILE ВЫХОД [pretty|min|asis] [ПУТЬ 0/5/2]
 //!   jview-cli stats FILE
@@ -179,6 +180,23 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("schema") => {
+            let doc = open(&a[2], enc);
+            let t = Instant::now();
+            let name = std::path::Path::new(&a[2]).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let text = jview_core::infer::infer(&doc.view(), &name, &mut |_, _| true).unwrap();
+            match a.get(3).filter(|x| !x.starts_with("--")) {
+                Some(out) => {
+                    std::fs::write(out, &text).unwrap_or_else(|e| {
+                        eprintln!("{out}: {e}");
+                        std::process::exit(2)
+                    });
+                    let secs = t.elapsed().as_secs_f64();
+                    eprintln!("{out} ({secs:.2} s)");
+                }
+                None => print!("{text}"),
+            }
+        }
         Some("diff") => {
             let da = open(&a[2], enc.clone());
             let db = open(&a[3], enc);
@@ -289,9 +307,9 @@ fn main() {
             eprintln!(
                 "{}",
                 tr!(
-                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВИХІД [pretty|min|asis] [ШЛЯХ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli csv ФАЙЛ ВИХІД [ШЛЯХ 0/5/2] [--semicolon]\n  jview-cli diff ФАЙЛ1 ФАЙЛ2 [--max N]\n  jview-cli validate ФАЙЛ СХЕМА [--max N]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  --entry ІМ'Я — який файл відкрити з ZIP\n  Мова: змінна JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВЫХОД [pretty|min|asis] [ПУТЬ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli csv ФАЙЛ ВЫХОД [ПУТЬ 0/5/2] [--semicolon]\n  jview-cli diff ФАЙЛ1 ФАЙЛ2 [--max N]\n  jview-cli validate ФАЙЛ СХЕМА [--max N]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  --entry ИМЯ — какой файл открыть из ZIP\n  Язык: переменная JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli save FILE OUT [pretty|min|asis] [PATH 0/5/2]\n  jview-cli stats FILE\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli csv FILE OUT [PATH 0/5/2] [--semicolon]\n  jview-cli diff FILE1 FILE2 [--max N]\n  jview-cli validate FILE SCHEMA [--max N]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  --entry NAME — which file to open from a ZIP\n  Language: JVIEW_LANG=uk|ru|en"
+                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВИХІД [pretty|min|asis] [ШЛЯХ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli csv ФАЙЛ ВИХІД [ШЛЯХ 0/5/2] [--semicolon]\n  jview-cli diff ФАЙЛ1 ФАЙЛ2 [--max N]\n  jview-cli validate ФАЙЛ СХЕМА [--max N]\n  jview-cli schema ФАЙЛ [ВИХІД]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  --entry ІМ'Я — який файл відкрити з ZIP\n  Мова: змінна JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВЫХОД [pretty|min|asis] [ПУТЬ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli csv ФАЙЛ ВЫХОД [ПУТЬ 0/5/2] [--semicolon]\n  jview-cli diff ФАЙЛ1 ФАЙЛ2 [--max N]\n  jview-cli validate ФАЙЛ СХЕМА [--max N]\n  jview-cli schema ФАЙЛ [ВЫХОД]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  --entry ИМЯ — какой файл открыть из ZIP\n  Язык: переменная JVIEW_LANG=uk|ru|en",
+                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli save FILE OUT [pretty|min|asis] [PATH 0/5/2]\n  jview-cli stats FILE\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli csv FILE OUT [PATH 0/5/2] [--semicolon]\n  jview-cli diff FILE1 FILE2 [--max N]\n  jview-cli validate FILE SCHEMA [--max N]\n  jview-cli schema FILE [OUT]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  --entry NAME — which file to open from a ZIP\n  Language: JVIEW_LANG=uk|ru|en"
                 )
             );
         }

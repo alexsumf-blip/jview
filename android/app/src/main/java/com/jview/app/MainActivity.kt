@@ -45,6 +45,7 @@ class MainActivity : Activity() {
         private const val REQ_OPEN = 1
         private const val REQ_DIFF = 7
         private const val REQ_SCHEMA = 8
+        private const val REQ_MAKE_SCHEMA = 9
         private const val REQ_SAVE = 2
         private const val REQ_CSV = 3
         private const val MAX_HITS = 1_000_000
@@ -310,6 +311,7 @@ class MainActivity : Activity() {
         when (item.itemId) {
             R.id.action_search -> toggleSearchBar()
             R.id.action_diff -> if (S.diffCount > 0) showDiffs() else pickDiffFile()
+            R.id.action_make_schema -> pickSchemaTarget()
             R.id.action_validate -> if (S.problemCount > 0) showProblems() else pickSchema()
             R.id.action_open -> pickFile()
             R.id.action_new_tab -> newTab()
@@ -368,6 +370,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_MAKE_SCHEMA && resultCode == RESULT_OK) {
+            data?.data?.let { makeSchemaTo(it) }
+            return
+        }
         if (requestCode == REQ_SCHEMA && resultCode == RESULT_OK) {
             data?.data?.let { validateWith(it) }
             return
@@ -518,6 +524,76 @@ class MainActivity : Activity() {
                         it.refreshAll()
                         AlertDialog.Builder(it).setTitle(R.string.menu_validate)
                             .setMessage("$name\n\n${e.message ?: e}").setPositiveButton(R.string.ok, null).show()
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------- создание схемы по файлу ----------------
+
+    private fun pickSchemaTarget() {
+        if (S.handle == 0L) {
+            toast(getString(R.string.open_first))
+            return
+        }
+        val xml = S.format == "XML"
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = if (xml) "text/xml" else "application/json"
+            putExtra(Intent.EXTRA_TITLE, Native.schemaName(S.name, xml))
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_MAKE_SCHEMA)
+        } catch (e: Exception) {
+            toast(getString(R.string.no_file_picker, e.message ?: ""))
+        }
+    }
+
+    /** JSON Schema или XSD по всем данным файла — в выбранный файл, затем предложить проверку по ней. */
+    private fun makeSchemaTo(uri: Uri) {
+        if (S.busy || S.handle == 0L) return
+        val pfd = try {
+            contentResolver.openFileDescriptor(uri, "wt")
+        } catch (_: Exception) {
+            null
+        } ?: try {
+            contentResolver.openFileDescriptor(uri, "w")
+        } catch (e: Exception) {
+            toast(getString(R.string.save_failed, e.message ?: ""))
+            null
+        } ?: return
+        val h = S.handle
+        val title = S.name
+        val outName = displayName(uri)
+        S.busy = true
+        status.text = getString(R.string.schema_running, 0)
+        showProgress(0)
+        S.exec.execute {
+            var err: String? = null
+            try {
+                Native.makeSchema(h, pfd.detachFd(), title, Progress { _, d, t ->
+                    val pm = (if (t > 0) minOf(d, t) * 1000 / t else 0).toInt()
+                    ui.post { current?.let { it.showProgress(pm); it.status.text = it.getString(R.string.schema_running, pm / 10) } }
+                    true
+                })
+            } catch (e: Throwable) {
+                err = e.message ?: e.toString()
+            }
+            ui.post {
+                S.busy = false
+                current?.let { a ->
+                    a.hideProgress()
+                    a.refreshAll()
+                    if (err != null) {
+                        AlertDialog.Builder(a).setTitle(R.string.menu_make_schema)
+                            .setMessage(err).setPositiveButton(R.string.ok, null).show()
+                    } else {
+                        AlertDialog.Builder(a).setTitle(R.string.menu_make_schema)
+                            .setMessage(a.getString(R.string.schema_saved, outName))
+                            .setPositiveButton(R.string.validate_now) { _, _ -> a.validateWith(uri) }
+                            .setNegativeButton(R.string.close, null).show()
                     }
                 }
             }

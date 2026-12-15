@@ -137,6 +137,10 @@
     <string name="menu_validate">Проверить по схеме…</string>
     <string name="validate_running">Проверка по схеме… %1$d%%</string>
     <string name="validate_other">Другая схема…</string>
+    <string name="menu_make_schema">Создать схему по файлу…</string>
+    <string name="schema_running">Создание схемы… %1$d%%</string>
+    <string name="schema_saved">Схема сохранена: %1$s\n\nОна построена по всем данным файла: типы, обязательные поля, вложенность, форматы и списки значений. Просмотрите её и при необходимости поправьте вручную.\n\nПроверить файл по ней сейчас?</string>
+    <string name="validate_now">Проверить</string>
     <string name="menu_new_tab">Новая вкладка</string>
     <string name="menu_close_tab">Закрыть вкладку</string>
     <string name="new_tab">Новая вкладка</string>
