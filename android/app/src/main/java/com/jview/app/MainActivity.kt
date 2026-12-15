@@ -324,6 +324,8 @@ class MainActivity : Activity() {
                     refreshAll()
                 } else toggleSearchBar()
             }
+            R.id.action_open_url -> askUrl()
+            R.id.action_paste -> pasteClipboard()
             R.id.action_replace -> {
                 S.replaceVisible = true
                 if (!S.searchVisible) toggleSearchBar() else refreshAll()
@@ -835,12 +837,151 @@ class MainActivity : Activity() {
 
     /** «Поделиться» текстом (JSON прислали сообщением): сохраняем во временный файл и открываем. */
     private fun openText(text: String, subject: String?) {
+        // присланный адрес — скачать
+        if (isUrl(text)) {
+            openUrl(text.trim())
+            return
+        }
+        // расширение — по содержимому: так ядро узнает YAML, XML, HTML
+        val ext = try { Native.extForContent(text) } catch (_: Throwable) { ".json" }
         val dir = java.io.File(cacheDir, "incoming").apply { mkdirs() }
-        val f = java.io.File(dir, "text-${System.currentTimeMillis()}.json")
+        val f = java.io.File(dir, "text-${System.currentTimeMillis()}$ext")
         f.writeText(text)
         if (!newTabForOpen()) return
-        S.pendingTextName = subject?.takeIf { it.isNotBlank() } ?: getString(R.string.shared_text_name)
+        val base = subject?.takeIf { it.isNotBlank() } ?: getString(R.string.shared_text_name)
+        S.pendingTextName = if (base.contains('.')) base else base + ext
         openUri(Uri.fromFile(f))
+    }
+
+    // ---------------- открытие по адресу и из буфера обмена ----------------
+
+    private fun isUrl(t: String): Boolean {
+        val s = t.trim()
+        return (s.startsWith("http://", true) || s.startsWith("https://", true)) && s.none { it.isWhitespace() } && s.length > 10
+    }
+
+    private fun clipboardText(): String? {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val clip = cm.primaryClip ?: return null
+        if (clip.itemCount == 0) return null
+        return clip.getItemAt(0).coerceToText(this)?.toString()
+    }
+
+    private fun askUrl() {
+        val edit = EditText(this).apply {
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setText(clipboardText()?.trim()?.takeIf { isUrl(it) } ?: "https://")
+            setSelection(text.length)
+        }
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val box = android.widget.FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); addView(edit) }
+        AlertDialog.Builder(this).setTitle(R.string.menu_open_url).setMessage(R.string.open_url_hint).setView(box)
+            .setPositiveButton(R.string.ok) { _, _ -> openUrl(edit.text.toString().trim()) }
+            .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun pasteClipboard() {
+        val t = clipboardText()
+        if (t.isNullOrBlank()) {
+            toast(getString(R.string.clipboard_empty))
+            return
+        }
+        openText(t, getString(R.string.clipboard_name))
+    }
+
+    /** Скачать во временную папку и открыть в новой вкладке. */
+    private fun openUrl(url: String) {
+        if (!isUrl(url)) {
+            toast(getString(R.string.url_bad))
+            return
+        }
+        if (S.busy || S.downloading) {
+            toast(getString(R.string.wait_opening))
+            return
+        }
+        S.downloading = true
+        showProgress(0)
+        status.text = getString(R.string.downloading, url)
+        val dir = java.io.File(cacheDir, "downloads").apply { mkdirs() }
+        S.exec.execute {
+            var file: java.io.File? = null
+            var err: String? = null
+            try {
+                var u = java.net.URL(url)
+                var conn: java.net.HttpURLConnection
+                var hops = 0
+                while (true) {
+                    conn = u.openConnection() as java.net.HttpURLConnection
+                    conn.connectTimeout = 20000
+                    conn.readTimeout = 30000
+                    conn.instanceFollowRedirects = true
+                    conn.setRequestProperty("User-Agent", "JView/${coreVersion()}")
+                    val code = conn.responseCode
+                    // переход http ↔ https сам не выполняется
+                    if (code in 300..399 && hops < 5) {
+                        val loc = conn.getHeaderField("Location") ?: break
+                        u = java.net.URL(u, loc)
+                        conn.disconnect()
+                        hops++
+                        continue
+                    }
+                    if (code >= 400) throw java.io.IOException(getString(R.string.http_error, code))
+                    break
+                }
+                val total = conn.contentLength.toLong()
+                val part = java.io.File(dir, "download.part")
+                val head = java.io.ByteArrayOutputStream()
+                var done = 0L
+                var last = 0L
+                conn.inputStream.use { inp ->
+                    part.outputStream().use { out ->
+                        val buf = ByteArray(256 shl 10)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n < 0) break
+                            if (head.size() < 4096) head.write(buf, 0, minOf(n, 4096 - head.size()))
+                            out.write(buf, 0, n)
+                            done += n
+                            if (done - last >= (256 shl 10)) {
+                                last = done
+                                val d = done
+                                ui.post {
+                                    current?.let { a ->
+                                        if (total > 0) {
+                                            a.showProgress((d * 1000 / total).toInt())
+                                            a.status.text = a.getString(R.string.downloading_of, a.humanSize(d), a.humanSize(total))
+                                        } else a.status.text = a.getString(R.string.downloading_bytes, a.humanSize(d))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val name = Native.fileNameForUrl(url, conn.contentType, head.toByteArray())
+                val f = java.io.File(dir, name)
+                f.delete()
+                if (!part.renameTo(f)) throw java.io.IOException("rename")
+                file = f
+            } catch (e: Throwable) {
+                err = e.message ?: e.toString()
+            }
+            ui.post {
+                S.downloading = false
+                val a = current ?: return@post
+                a.hideProgress()
+                val f = file
+                if (f == null) {
+                    a.updateStatus()
+                    AlertDialog.Builder(a).setTitle(R.string.menu_open_url).setMessage(a.getString(R.string.download_failed, err ?: ""))
+                        .setPositiveButton(R.string.ok, null).show()
+                    return@post
+                }
+                if (!a.newTabForOpen()) return@post
+                S.pendingTextName = f.name
+                a.openUri(Uri.fromFile(f))
+            }
+        }
     }
 
     private fun onOpenProgress(phase: Int, done: Long, total: Long) {

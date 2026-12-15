@@ -6,6 +6,8 @@ mod app;
 mod theme;
 #[cfg(windows)]
 mod assoc;
+#[cfg(windows)]
+mod net;
 
 fn main() {
     #[cfg(windows)]

@@ -981,3 +981,28 @@ pub extern "system" fn Java_com_jview_app_Native_replaceAll<'l>(
         }
     }
 }
+
+/// Имя файла для загруженного по адресу (см. jview_core::fetch::file_name_for_url).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_fileNameForUrl<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    url: JString<'l>,
+    content_type: JString<'l>,
+    head: jni::objects::JByteArray<'l>,
+) -> jstring {
+    let url = jstr(&mut env, &url).unwrap_or_default();
+    let ct = if content_type.is_null() { None } else { jstr(&mut env, &content_type) };
+    let head = if head.is_null() { Vec::new() } else { env.convert_byte_array(&head).unwrap_or_default() };
+    let n = jview_core::fetch::file_name_for_url(&url, ct.as_deref(), &head);
+    ret_str(&mut env, &n)
+}
+
+/// Расширение по содержимому текста: ".json", ".xml", ".yaml", ".html".
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_extForContent<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, text: JString<'l>) -> jstring {
+    let t = jstr(&mut env, &text).unwrap_or_default();
+    let head: String = t.chars().take(2048).collect();
+    let e = jview_core::fetch::ext_for_content(head.as_bytes());
+    ret_str(&mut env, e)
+}

@@ -17,6 +17,17 @@
     <string name="menu_copy_path">Копіювати шлях</string>
     <string name="menu_collapse">Згорнути все</string>
     <string name="menu_replace">Знайти й замінити…</string>
+    <string name="menu_open_url">Відкрити за адресою (URL)…</string>
+    <string name="menu_paste">Вставити з буфера обміну</string>
+    <string name="open_url_hint">Адреса файлу JSON, XML, YAML… або сторінки сайту</string>
+    <string name="clipboard_empty">У буфері обміну немає тексту</string>
+    <string name="clipboard_name">Буфер обміну</string>
+    <string name="url_bad">Адреса має починатися з http:// або https://</string>
+    <string name="downloading">Завантаження %1$s…</string>
+    <string name="downloading_of">Завантаження… %1$s з %2$s</string>
+    <string name="downloading_bytes">Завантаження… %1$s</string>
+    <string name="download_failed">Не вдалося завантажити файл:\n\n%1$s</string>
+    <string name="http_error">сервер відповів: помилка %1$d</string>
     <string name="replace_hint">Замінити на ($1 — група в Regex)</string>
     <string name="replace_all">Замінити все</string>
     <string name="replace_running">Заміна… %1$d%%</string>

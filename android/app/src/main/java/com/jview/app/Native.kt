@@ -68,6 +68,10 @@ object Native {
     /** Поиск с заменой: документ с заменами пишется в fd (владение переходит к ядру).
      *  flags и scope — как у search. Число замен; -1 — отменено. Прогресс с phase = 10. */
     @JvmStatic external fun replaceAll(h: Long, pattern: String, flags: Int, scope: Int, replacement: String, fd: Int, listener: Progress?): Long
+    /** Имя файла для загруженного по адресу: по пути, типу содержимого или самому содержимому. */
+    @JvmStatic external fun fileNameForUrl(url: String, contentType: String?, head: ByteArray?): String
+    /** Расширение по содержимому текста: ".json", ".xml", ".yaml", ".html". */
+    @JvmStatic external fun extForContent(text: String): String
     @JvmStatic external fun hitCount(h: Long): Int
     @JvmStatic external fun hitOffset(h: Long, i: Int): Long
     @JvmStatic external fun hitRow(h: Long, i: Int): String

@@ -8,6 +8,8 @@ mod tabs;
 mod editing;
 mod helpwin;
 mod replacing;
+mod inputbox;
+mod fetching;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
@@ -56,6 +58,8 @@ const ID_REPLACE_ALL: i32 = 113;
 const CMD_OPEN: u16 = 1001;
 const CMD_REOPEN: u16 = 1002;
 const CMD_EXIT: u16 = 1003;
+const CMD_OPEN_URL: u16 = 1004;
+const CMD_PASTE: u16 = 1005;
 const CMD_ASSOC_BASE: u16 = 1400;
 const CMD_ASSOC_SETTINGS: u16 = 1420;
 const CMD_ASSOC_ALL: u16 = 1421;
@@ -130,6 +134,8 @@ const WM_EDIT_PROGRESS: u32 = WM_APP + 17;
 const WM_EDIT_DONE: u32 = WM_APP + 18;
 const WM_REPLACE_PROGRESS: u32 = WM_APP + 19;
 const WM_REPLACE_DONE: u32 = WM_APP + 20;
+const WM_DOWNLOAD_PROGRESS: u32 = WM_APP + 23;
+const WM_DOWNLOAD_DONE: u32 = WM_APP + 24;
 
 const SPLITTER: i32 = 5;
 const VALUE_MAX_BYTES: usize = 2 << 20;
@@ -227,6 +233,10 @@ struct App {
     btn_replace: Cell<HWND>,
     show_replace: Cell<bool>,
     replace_job: replacing::Job,
+    /// Загрузка по адресу (URL).
+    downloading: Cell<bool>,
+    download_cancel: Arc<AtomicBool>,
+    download_job: fetching::Job,
     font: Cell<HFONT>,
     mono: Cell<HFONT>,
     dpi: Cell<i32>,
@@ -470,6 +480,9 @@ pub fn run() {
             btn_replace: Cell::new(std::ptr::null_mut()),
             show_replace: Cell::new(false),
             replace_job: Arc::new(Mutex::new(None)),
+            downloading: Cell::new(false),
+            download_cancel: Arc::new(AtomicBool::new(false)),
+            download_job: Arc::new(Mutex::new(None)),
             font: Cell::new(std::ptr::null_mut()),
             mono: Cell::new(std::ptr::null_mut()),
             dpi: Cell::new(if dpi > 0 { dpi } else { 96 }),
@@ -581,6 +594,7 @@ pub fn run() {
 
         let accels = [
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'O' as u16, cmd: CMD_OPEN },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'O' as u16, cmd: CMD_OPEN_URL },
             ACCEL { fVirt: FVIRTKEY, key: VK_F1, cmd: CMD_HELP },
             ACCEL { fVirt: FVIRTKEY, key: VK_F5, cmd: CMD_REOPEN },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: b'D' as u16, cmd: CMD_DIFF },
@@ -673,6 +687,16 @@ pub fn run() {
                     editing::undo(&a);
                     continue;
                 }
+            }
+            // Ctrl+V в дереве или на стартовом экране — открыть текст / адрес из буфера обмена
+            if msg.message == WM_KEYDOWN
+                && msg.wParam == b'V' as usize
+                && (msg.hwnd == a.tree.get() || msg.hwnd == a.start.get())
+                && GetKeyState(VK_CONTROL as i32) < 0
+                && GetKeyState(VK_SHIFT as i32) >= 0
+            {
+                fetching::paste(&a);
+                continue;
             }
             if msg.message == WM_KEYDOWN && msg.hwnd == a.start.get() {
                 if msg.wParam == VK_RETURN as usize {
@@ -1189,6 +1213,8 @@ unsafe fn build_menu(a: &App) {
         let bar = CreateMenu();
         let file = CreatePopupMenu();
         add(file, CMD_OPEN, &tr!("&Відкрити…\tCtrl+O", "&Открыть…\tCtrl+O", "&Open…\tCtrl+O"));
+        add(file, CMD_OPEN_URL, &tr!("Відкрити за &адресою (URL)…\tCtrl+Shift+O", "Открыть по &адресу (URL)…\tCtrl+Shift+O", "Open &URL…\tCtrl+Shift+O"));
+        add(file, CMD_PASTE, &tr!("Вст&авити з буфера обміну\tCtrl+V у дереві", "Вст&авить из буфера обмена\tCtrl+V в дереве", "&Paste from clipboard\tCtrl+V in the tree"));
         add(file, CMD_TAB_NEW, &tr!("&Нова вкладка\tCtrl+N", "&Новая вкладка\tCtrl+N", "&New tab\tCtrl+N"));
         add(file, CMD_TAB_CLOSE, &tr!("&Закрити вкладку\tCtrl+W", "&Закрыть вкладку\tCtrl+W", "&Close tab\tCtrl+W"));
         add(file, CMD_REOPEN, &tr!("Відкрити &знову\tF5", "Открыть &заново\tF5", "&Reopen\tF5"));
@@ -3159,6 +3185,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     CMD_TAB_NEW => tabs::new_tab(&a),
+                    CMD_OPEN_URL => fetching::ask_url(&a),
+                    CMD_PASTE => fetching::paste(&a),
                     CMD_EDIT_MODE => editing::toggle(&a),
                     CMD_EDIT_VALUE => editing::focus_value(&a),
                     CMD_EDIT_RENAME => editing::start_rename(&a),
@@ -3417,6 +3445,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_EDIT_PROGRESS => {
                 editing::on_progress(&a, wp);
+                0
+            }
+            WM_DOWNLOAD_PROGRESS => {
+                fetching::on_progress(&a, wp, lp);
+                0
+            }
+            WM_DOWNLOAD_DONE => {
+                fetching::on_done(&a);
                 0
             }
             WM_REPLACE_PROGRESS => {
