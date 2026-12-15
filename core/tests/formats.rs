@@ -120,3 +120,20 @@ fn yaml_inside_gzip() {
     assert_eq!(doc.source, Some(Source::Yaml));
     assert_eq!(json(&doc)["a"][1], 2);
 }
+
+#[test]
+fn html_page() {
+    let page = "<!DOCTYPE html>\n<html><head><title>Shop</title>\n<meta property=\"og:type\" content=\"product\">\n<script type=\"application/ld+json\">\n{\"@context\": \"https://schema.org\", \"@type\": \"Product\", \"name\": \"Kettle\"}\n</script>\n<script>window.__INITIAL_STATE__ = {\"cart\": {\"items\": 3}};</script>\n</head><body></body></html>";
+    // по имени файла
+    let (_d, doc) = open("shop.html", page.as_bytes());
+    assert_eq!(doc.source, Some(Source::Html));
+    assert_eq!(doc.format_name(), "HTML");
+    let v = json(&doc);
+    assert_eq!(v["page"]["title"], "Shop");
+    assert_eq!(v["json-ld"][0]["name"], "Kettle");
+    assert_eq!(v["open-graph"]["og:type"], "product");
+    assert_eq!(v["scripts"]["window.__INITIAL_STATE__"]["cart"]["items"], 3);
+    // по содержимому (без расширения, например загруженное по адресу)
+    let (_d, doc) = open("download", page.as_bytes());
+    assert_eq!(doc.source, Some(Source::Html));
+}

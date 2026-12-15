@@ -1747,9 +1747,9 @@ unsafe fn choose_file(a: &App) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 32768];
         let filter: Vec<u16> = tr!(
-            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5 / CSV\0*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv\0.gz / .zip\0*.gz;*.zip\0Усі файли (*.*)\0*.*\0\0",
-            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5 / CSV\0*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv\0.gz / .zip\0*.gz;*.zip\0Все файлы (*.*)\0*.*\0\0",
-            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5 / CSV\0*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv\0.gz / .zip\0*.gz;*.zip\0All files (*.*)\0*.*\0\0"
+            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv;*.html;*.htm;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0HTML (JSON-LD, Microdata, Open Graph)\0*.html;*.htm\0YAML / TOML / JSON5 / CSV\0*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv\0.gz / .zip\0*.gz;*.zip\0Усі файли (*.*)\0*.*\0\0",
+            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv;*.html;*.htm;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0HTML (JSON-LD, Microdata, Open Graph)\0*.html;*.htm\0YAML / TOML / JSON5 / CSV\0*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv\0.gz / .zip\0*.gz;*.zip\0Все файлы (*.*)\0*.*\0\0",
+            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv;*.html;*.htm;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0HTML (JSON-LD, Microdata, Open Graph)\0*.html;*.htm\0YAML / TOML / JSON5 / CSV\0*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv\0.gz / .zip\0*.gz;*.zip\0All files (*.*)\0*.*\0\0"
         )
         .encode_utf16()
         .collect();
