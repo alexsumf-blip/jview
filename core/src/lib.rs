@@ -14,6 +14,7 @@ pub mod query;
 pub mod search;
 pub mod validate;
 pub mod edit;
+pub mod infer;
 pub mod watch;
 pub mod stats;
 pub mod table;

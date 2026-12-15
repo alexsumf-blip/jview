@@ -137,6 +137,10 @@
     <string name="menu_validate">Validate against schema…</string>
     <string name="validate_running">Validating… %1$d%%</string>
     <string name="validate_other">Another schema…</string>
+    <string name="menu_make_schema">Generate schema from file…</string>
+    <string name="schema_running">Generating schema… %1$d%%</string>
+    <string name="schema_saved">Schema saved: %1$s\n\nIt is built from all the data in the file: types, required fields, nesting, formats and value lists. Review it and adjust by hand if needed.\n\nValidate the file against it now?</string>
+    <string name="validate_now">Validate</string>
     <string name="menu_new_tab">New tab</string>
     <string name="menu_close_tab">Close tab</string>
     <string name="new_tab">New tab</string>
