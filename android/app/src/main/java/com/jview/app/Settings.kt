@@ -27,6 +27,14 @@ object Settings {
     fun decodeUnicode(c: Context): Boolean = prefs(c).getBoolean("decode_unicode", true)
     fun setDecodeUnicode(c: Context, v: Boolean) = prefs(c).edit().putBoolean("decode_unicode", v).apply()
 
+    /** Проверять обновления при запуске (раз в день). */
+    fun checkUpdates(c: Context): Boolean = prefs(c).getBoolean("check_updates", true)
+    fun setCheckUpdates(c: Context, v: Boolean) = prefs(c).edit().putBoolean("check_updates", v).apply()
+    /** День последней проверки и версия, о которой уже сообщали. */
+    fun updateDay(c: Context): Long = prefs(c).getLong("update_day", 0)
+    fun updateSeen(c: Context): String = prefs(c).getString("update_seen", "") ?: ""
+    fun setUpdateChecked(c: Context, day: Long, seen: String) = prefs(c).edit().putLong("update_day", day).putString("update_seen", seen).apply()
+
     @Suppress("DEPRECATION")
     private fun systemLanguage(): String = Resources.getSystem().configuration.locale?.language ?: "en"
 

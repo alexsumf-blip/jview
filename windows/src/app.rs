@@ -10,6 +10,7 @@ mod helpwin;
 mod replacing;
 mod inputbox;
 mod fetching;
+mod updates;
 use jview_core::i18n::{self, Lang};
 use jview_core::outline::{self, human_size, Node};
 use jview_core::tr;
@@ -77,6 +78,8 @@ const CMD_WRAP: u16 = 1023;
 const CMD_DECODE_UNICODE: u16 = 1024;
 const CMD_ABOUT: u16 = 1030;
 const CMD_HELP: u16 = 1035;
+const CMD_UPDATES: u16 = 1036;
+const CMD_UPDATES_AUTO: u16 = 1037;
 const CMD_DIFF: u16 = 1031;
 const CMD_VALIDATE: u16 = 1090;
 const CMD_REVALIDATE: u16 = 1091;
@@ -136,6 +139,7 @@ const WM_REPLACE_PROGRESS: u32 = WM_APP + 19;
 const WM_REPLACE_DONE: u32 = WM_APP + 20;
 const WM_DOWNLOAD_PROGRESS: u32 = WM_APP + 23;
 const WM_DOWNLOAD_DONE: u32 = WM_APP + 24;
+const WM_UPDATE_DONE: u32 = WM_APP + 25;
 
 const SPLITTER: i32 = 5;
 const VALUE_MAX_BYTES: usize = 2 << 20;
@@ -237,12 +241,16 @@ struct App {
     downloading: Cell<bool>,
     download_cancel: Arc<AtomicBool>,
     download_job: fetching::Job,
+    /// Проверка обновлений.
+    update_running: Cell<bool>,
+    update_job: updates::Job,
     font: Cell<HFONT>,
     mono: Cell<HFONT>,
     dpi: Cell<i32>,
     menu_recent: Cell<HMENU>,
     menu_enc: Cell<HMENU>,
     menu_view: Cell<HMENU>,
+    menu_help: Cell<HMENU>,
     menu_lang: Cell<HMENU>,
     menu_assoc: Cell<HMENU>,
     menu_theme: Cell<HMENU>,
@@ -483,12 +491,15 @@ pub fn run() {
             downloading: Cell::new(false),
             download_cancel: Arc::new(AtomicBool::new(false)),
             download_job: Arc::new(Mutex::new(None)),
+            update_running: Cell::new(false),
+            update_job: Arc::new(Mutex::new(None)),
             font: Cell::new(std::ptr::null_mut()),
             mono: Cell::new(std::ptr::null_mut()),
             dpi: Cell::new(if dpi > 0 { dpi } else { 96 }),
             menu_recent: Cell::new(std::ptr::null_mut()),
             menu_enc: Cell::new(std::ptr::null_mut()),
             menu_view: Cell::new(std::ptr::null_mut()),
+            menu_help: Cell::new(std::ptr::null_mut()),
             menu_lang: Cell::new(std::ptr::null_mut()),
             menu_assoc: Cell::new(std::ptr::null_mut()),
             menu_theme: Cell::new(std::ptr::null_mut()),
@@ -591,6 +602,7 @@ pub fn run() {
         if a.doc().is_none() && !a.opening.get() {
             SetFocus(a.start.get());
         }
+        updates::startup(&a);
 
         let accels = [
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'O' as u16, cmd: CMD_OPEN },
@@ -1044,6 +1056,12 @@ struct Settings {
     theme: ThemeChoice,
     /// Раскодировать \uXXXX в просмотре объектов и массивов.
     decode_unicode: bool,
+    /// Проверять обновления при запуске (раз в день).
+    check_updates: bool,
+    /// День последней проверки (дни от 1970-01-01).
+    update_day: u64,
+    /// О какой новой версии уже сообщали при запуске.
+    update_seen: String,
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -1051,7 +1069,7 @@ fn settings_file() -> Option<PathBuf> {
 }
 
 fn load_settings() -> Settings {
-    let mut st = Settings { lang: None, theme: ThemeChoice::Auto, decode_unicode: true };
+    let mut st = Settings { lang: None, theme: ThemeChoice::Auto, decode_unicode: true, check_updates: true, update_day: 0, update_seen: String::new() };
     if let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) {
         for line in text.lines() {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
@@ -1059,6 +1077,9 @@ fn load_settings() -> Settings {
                 Some(("theme", "light")) => st.theme = ThemeChoice::Light,
                 Some(("theme", "dark")) => st.theme = ThemeChoice::Dark,
                 Some(("decode_unicode", v)) => st.decode_unicode = v != "0",
+                Some(("check_updates", v)) => st.check_updates = v != "0",
+                Some(("update_day", v)) => st.update_day = v.parse().unwrap_or(0),
+                Some(("update_seen", v)) => st.update_seen = v.to_string(),
                 _ => {}
             }
         }
@@ -1076,7 +1097,11 @@ fn save_settings(st: &Settings) {
         };
         let lang = st.lang.map_or("auto", |l| l.code());
         let du = if st.decode_unicode { 1 } else { 0 };
-        let _ = std::fs::write(f, format!("lang={lang}\ntheme={theme}\ndecode_unicode={du}\n"));
+        let cu = if st.check_updates { 1 } else { 0 };
+        let _ = std::fs::write(
+            f,
+            format!("lang={lang}\ntheme={theme}\ndecode_unicode={du}\ncheck_updates={cu}\nupdate_day={}\nupdate_seen={}\n", st.update_day, st.update_seen),
+        );
     }
 }
 
@@ -1321,7 +1346,10 @@ unsafe fn build_menu(a: &App) {
         a.menu_marks.set(marks);
 
         let help = CreatePopupMenu();
+        a.menu_help.set(help);
         add(help, CMD_HELP, &tr!("&Довідка: функції та клавіші\tF1", "&Справка: функции и клавиши\tF1", "&Help: features and keys\tF1"));
+        add(help, CMD_UPDATES, &tr!("Перевірити &оновлення…", "Проверить &обновления…", "Check for &updates…"));
+        add(help, CMD_UPDATES_AUTO, &tr!("Перевіряти оновлення під час &запуску", "Проверять обновления при &запуске", "Check for updates at &startup"));
         add(help, CMD_ABOUT, &tr!("&Про програму", "&О программе", "&About"));
         popup(bar, help, &tr!("&Довідка", "&Справка", "&Help"));
 
@@ -1373,6 +1401,7 @@ unsafe fn update_enc_menu(a: &App) {
         CheckMenuItem(a.menu_assoc.get(), CMD_ASSOC_MENU as u32, ck(crate::assoc::has_context_menu()));
         let st = a.settings.borrow();
         CheckMenuItem(a.menu_view.get(), CMD_DECODE_UNICODE as u32, ck(st.decode_unicode));
+        CheckMenuItem(a.menu_help.get(), CMD_UPDATES_AUTO as u32, ck(st.check_updates));
         CheckMenuItem(a.menu_edit.get(), CMD_EDIT_MODE as u32, ck(a.editing.get()));
         CheckMenuItem(a.menu_lang.get(), CMD_LANG_AUTO as u32, ck(st.lang.is_none()));
         for (i, l) in Lang::ALL.iter().enumerate() {
@@ -3280,6 +3309,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     CMD_HELP => helpwin::show_help(&a),
+                    CMD_UPDATES => updates::start(&a, true),
+                    CMD_UPDATES_AUTO => {
+                        let on = !a.settings.borrow().check_updates;
+                        a.settings.borrow_mut().check_updates = on;
+                        save_settings(&a.settings.borrow());
+                        update_enc_menu(&a);
+                    }
                     CMD_ABOUT => message(
                         &a,
                         &{
@@ -3449,6 +3485,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_DOWNLOAD_PROGRESS => {
                 fetching::on_progress(&a, wp, lp);
+                0
+            }
+            WM_UPDATE_DONE => {
+                updates::on_done(&a);
                 0
             }
             WM_DOWNLOAD_DONE => {
