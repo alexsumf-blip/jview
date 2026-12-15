@@ -16,6 +16,8 @@ pub enum Source {
     Toml,
     /// Таблица CSV / TSV: массив объектов, ключи — из первой строки.
     Csv,
+    /// Страница сайта: данные JSON-LD, микроданные, RDFa, Open Graph, JSON в скриптах.
+    Html,
 }
 
 impl Source {
@@ -25,6 +27,7 @@ impl Source {
             Source::Yaml => "YAML",
             Source::Toml => "TOML",
             Source::Csv => "CSV",
+            Source::Html => "HTML",
         }
     }
 }
@@ -39,6 +42,7 @@ pub fn detect_by_name(name: &str) -> Option<Source> {
         "toml" => Some(Source::Toml),
         "json5" | "jsonc" => Some(Source::Json5),
         "csv" | "tsv" => Some(Source::Csv),
+        "html" | "htm" => Some(Source::Html),
         _ => None,
     }
 }
@@ -54,6 +58,9 @@ pub fn detect(path: &Path, data: &[u8]) -> Option<Source> {
     let head = &head[start..];
     if head.starts_with(b"%YAML") || head.starts_with(b"---\n") || head.starts_with(b"---\r\n") || head.starts_with(b"--- ") {
         return Some(Source::Yaml);
+    }
+    if crate::html::looks_like_html(data) {
+        return Some(Source::Html);
     }
     None
 }
@@ -90,6 +97,7 @@ pub fn to_json(src: Source, data: &[u8], out: &mut dyn Write, progress: &mut dyn
     match src {
         Source::Json5 => json5_to_json(data, out, progress),
         Source::Csv => csv_to_json(data, out, progress),
+        Source::Html => crate::html::to_json(data, out, progress),
         Source::Yaml => {
             let text = std::str::from_utf8(data).map_err(|e| e.to_string())?;
             let docs = yaml_rust2::YamlLoader::load_from_str(text).map_err(|e| {
