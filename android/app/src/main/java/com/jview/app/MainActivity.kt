@@ -348,6 +348,7 @@ class MainActivity : Activity() {
             }
             R.id.action_edit_mode -> toggleEditing(item)
             R.id.action_undo_edit -> undoEdit()
+            R.id.action_help -> showHelp()
             R.id.action_about -> about()
             else -> return super.onOptionsItemSelected(item)
         }
@@ -2094,6 +2095,42 @@ class MainActivity : Activity() {
         Native.version()
     } catch (_: Throwable) {
         "?"
+    }
+
+    /** Справка: все функции на языке интерфейса (assets/help/<язык>.txt), строки «# …» — заголовки. */
+    private fun showHelp() {
+        val text = try {
+            assets.open(getString(R.string.help_asset)).bufferedReader().use { it.readText() }
+        } catch (e: Exception) {
+            toast(e.message ?: e.toString())
+            return
+        }
+        val sb = android.text.SpannableStringBuilder()
+        var title = "JView"
+        text.lines().forEachIndexed { i, line ->
+            if (line.startsWith("# ")) {
+                val h = line.removePrefix("# ")
+                if (i == 0) {
+                    title = "$h ${appVersion()}"
+                    return@forEachIndexed
+                }
+                val st = sb.length
+                sb.append(h).append("\n")
+                sb.setSpan(android.text.style.StyleSpan(Typeface.BOLD), st, st + h.length, 0)
+                sb.setSpan(android.text.style.RelativeSizeSpan(1.15f), st, st + h.length, 0)
+            } else if (line.isNotBlank()) {
+                sb.append(line).append("\n\n")
+            }
+        }
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val tv = TextView(this).apply {
+            setText(sb.trimEnd())
+            setTextIsSelectable(true)
+            textSize = 15f
+            setPadding(pad, pad / 2, pad, pad)
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(tv) }
+        AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton(R.string.ok, null).show()
     }
 
     private fun about() {
