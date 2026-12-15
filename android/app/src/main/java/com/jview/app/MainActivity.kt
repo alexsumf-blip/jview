@@ -42,6 +42,9 @@ import com.jview.app.AppState as S
 class MainActivity : Activity() {
 
     companion object {
+        /** Последний выпуск на GitHub и страница программы. */
+        private const val UPDATE_API = "https://api.github.com/repos/alexsumf-blip/jview/releases/latest"
+        private const val UPDATE_PAGE = "https://diy-app.org/jview"
         private const val REQ_OPEN = 1
         private const val REQ_DIFF = 7
         private const val REQ_SCHEMA = 8
@@ -179,6 +182,7 @@ class MainActivity : Activity() {
         setupDragAndDrop()
         refreshAll()
         if (savedInstanceState == null) handleIntent(intent)
+        if (savedInstanceState == null && Settings.checkUpdates(this) && Settings.updateDay(this) != today()) checkUpdates(false)
     }
 
     override fun onDestroy() {
@@ -312,6 +316,7 @@ class MainActivity : Activity() {
         menuInflater.inflate(R.menu.main, menu)
         menu.findItem(R.id.action_watch)?.isChecked = S.watch
         menu.findItem(R.id.action_decode_unicode)?.isChecked = Settings.decodeUnicode(this)
+        menu.findItem(R.id.action_updates_auto)?.isChecked = Settings.checkUpdates(this)
         menu.findItem(R.id.action_edit_mode)?.isChecked = S.editing
         return true
     }
@@ -370,6 +375,12 @@ class MainActivity : Activity() {
             R.id.action_undo_edit -> undoEdit()
             R.id.action_help -> showHelp()
             R.id.action_about -> about()
+            R.id.action_updates -> checkUpdates(true)
+            R.id.action_updates_auto -> {
+                val on = !Settings.checkUpdates(this)
+                Settings.setCheckUpdates(this, on)
+                item.isChecked = on
+            }
             else -> return super.onOptionsItemSelected(item)
         }
         return true
@@ -2490,6 +2501,81 @@ class MainActivity : Activity() {
         }
         val scroll = android.widget.ScrollView(this).apply { addView(tv) }
         AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton(R.string.ok, null).show()
+    }
+
+    // ---------------- проверка обновлений ----------------
+
+    private fun today(): Long = System.currentTimeMillis() / 86_400_000L
+
+    private fun versionParts(v: String): List<Long> =
+        v.trim().trimStart('v', 'V').split('.', '-', '+').map { it.toLongOrNull() }.takeWhile { it != null }.map { it!! }
+
+    /** latest новее current (по числам: 0.10.0 > 0.9.3). */
+    private fun isNewer(latest: String, current: String): Boolean {
+        val a = versionParts(latest).toMutableList()
+        val b = versionParts(current).toMutableList()
+        if (a.isEmpty()) return false
+        while (a.size < b.size) a.add(0)
+        while (b.size < a.size) b.add(0)
+        for (i in a.indices) if (a[i] != b[i]) return a[i] > b[i]
+        return false
+    }
+
+    /** Номер последней версии на GitHub; при запуске — раз в день, о той же версии — один раз. */
+    private fun checkUpdates(manual: Boolean) {
+        if (S.updateRunning) return
+        S.updateRunning = true
+        if (manual) status.text = getString(R.string.update_checking)
+        Thread {
+            var latest: String? = null
+            var err: String? = null
+            try {
+                val conn = java.net.URL(UPDATE_API).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+                conn.setRequestProperty("User-Agent", "JView/${appVersion()}")
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                if (conn.responseCode >= 400) throw java.io.IOException(getString(R.string.http_error, conn.responseCode))
+                val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+                latest = JSONObject(text).optString("tag_name").trim().trimStart('v', 'V').ifEmpty { null }
+                if (latest == null) err = "tag_name"
+            } catch (e: Throwable) {
+                err = e.message ?: e.toString()
+            }
+            ui.post {
+                S.updateRunning = false
+                val a = current ?: return@post
+                a.onUpdateChecked(manual, latest, err)
+            }
+        }.start()
+    }
+
+    private fun onUpdateChecked(manual: Boolean, latest: String?, err: String?) {
+        if (manual) updateStatus()
+        val cur = appVersion()
+        if (latest == null) {
+            if (manual) AlertDialog.Builder(this).setTitle(R.string.menu_updates).setMessage(getString(R.string.update_failed, err ?: ""))
+                .setPositiveButton(R.string.ok, null).show()
+            return
+        }
+        val newer = isNewer(latest, cur)
+        val seen = Settings.updateSeen(this) == latest
+        Settings.setUpdateChecked(this, today(), if (newer) latest else Settings.updateSeen(this))
+        if (newer && (manual || !seen)) {
+            AlertDialog.Builder(this).setTitle(R.string.update_title)
+                .setMessage(getString(R.string.update_available, latest, cur, UPDATE_PAGE))
+                .setPositiveButton(R.string.update_open) { _, _ ->
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UPDATE_PAGE)))
+                    } catch (_: Exception) {
+                        toast(UPDATE_PAGE)
+                    }
+                }
+                .setNegativeButton(R.string.update_later, null).show()
+        } else if (manual) {
+            AlertDialog.Builder(this).setTitle(R.string.menu_updates).setMessage(getString(R.string.update_latest, cur))
+                .setPositiveButton(R.string.ok, null).show()
+        }
     }
 
     private fun about() {

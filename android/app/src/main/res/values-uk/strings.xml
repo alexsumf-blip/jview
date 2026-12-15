@@ -47,6 +47,15 @@
     <string name="menu_theme">Тема…</string>
     <string name="menu_decode_unicode">Розкодовувати \\uXXXX у значенні</string>
     <string name="menu_about">Про програму</string>
+    <string name="menu_updates">Перевірити оновлення…</string>
+    <string name="menu_updates_auto">Перевіряти оновлення під час запуску</string>
+    <string name="update_checking">Перевірка оновлень…</string>
+    <string name="update_failed">Не вдалося перевірити оновлення:\n\n%1$s</string>
+    <string name="update_title">Нова версія JView</string>
+    <string name="update_available">Доступна версія %1$s (у вас %2$s).\n\nВідкрити сторінку завантаження?\n%3$s</string>
+    <string name="update_open">Відкрити</string>
+    <string name="update_later">Пізніше</string>
+    <string name="update_latest">У вас остання версія JView (%1$s).</string>
     <string name="no_file_passed">Застосунок не передав файл</string>
     <string name="nothing_shared">Застосунок не передав ні файлу, ні тексту</string>
     <string name="path_copied">Шлях скопійовано</string>
