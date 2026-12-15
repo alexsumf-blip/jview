@@ -5,6 +5,7 @@ pub mod archive;
 pub mod convert;
 pub mod encoding;
 pub mod export;
+pub mod fetch;
 pub mod format;
 pub mod i18n;
 pub mod index;

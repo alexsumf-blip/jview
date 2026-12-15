@@ -17,6 +17,17 @@
     <string name="menu_copy_path">Copy path</string>
     <string name="menu_collapse">Collapse all</string>
     <string name="menu_replace">Find and replace…</string>
+    <string name="menu_open_url">Open URL…</string>
+    <string name="menu_paste">Paste from clipboard</string>
+    <string name="open_url_hint">Address of a JSON, XML, YAML… file or a web page</string>
+    <string name="clipboard_empty">There is no text in the clipboard</string>
+    <string name="clipboard_name">Clipboard</string>
+    <string name="url_bad">The address must start with http:// or https://</string>
+    <string name="downloading">Downloading %1$s…</string>
+    <string name="downloading_of">Downloading… %1$s of %2$s</string>
+    <string name="downloading_bytes">Downloading… %1$s</string>
+    <string name="download_failed">Could not download the file:\n\n%1$s</string>
+    <string name="http_error">the server replied: error %1$d</string>
     <string name="replace_hint">Replace with ($1 — group in Regex)</string>
     <string name="replace_all">Replace all</string>
     <string name="replace_running">Replacing… %1$d%%</string>

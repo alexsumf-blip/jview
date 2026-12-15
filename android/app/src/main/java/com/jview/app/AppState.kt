@@ -97,6 +97,8 @@ object AppState {
 
     /** Идёт сохранение в файл; что и как сохранять (выбрано до системного диалога). */
     var saving = false
+    /** Идёт загрузка по адресу. */
+    var downloading = false
     var saveNode: LongArray? = null
     var saveMode = 0
 
