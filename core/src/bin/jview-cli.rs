@@ -1,16 +1,8 @@
-//! Консольная утилита для проверки ядра.
-//!   jview-cli info FILE
-//!   jview-cli ls FILE [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]
-//!   jview-cli find FILE ТЕКСТ [-i] [-r] [-w] [--keys|--values|--query] [--max N]
-//!   jview-cli replace FILE OUT TEXT REPLACEMENT [-c] [-r] [-w] [--keys|--values]
-//!   jview-cli diff FILE1 FILE2 [--max N]
-//!   jview-cli validate FILE SCHEMA [--max N]
-//!   jview-cli schema FILE [OUT]
-//!   jview-cli gen FILE МЕГАБАЙТ [records|tiny|ndjson|xml]
-//!   jview-cli save FILE ВЫХОД [pretty|min|asis|yaml|xml|json] [ПУТЬ 0/5/2]
-//!   jview-cli convert FILE ВЫХОД.yaml|.xml|.json [ПУТЬ 0/5/2]
-//!   jview-cli stats FILE
-//!   jview-cli csv FILE ВЫХОД [ПУТЬ 0/5/2] [--semicolon]
+//! Консольная утилита JView. Справка по командам — в cli/help.rs
+//! (`jview-cli` без параметров, `jview-cli help КОМАНДА`, `jview-cli --help`).
+
+#[path = "cli/help.rs"]
+mod help;
 
 use jview_core::*;
 use jview_core::tr;
@@ -76,6 +68,7 @@ fn print_children(v: &View, c: &ContainerInfo, from: u64, n: usize) {
 fn main() {
     jview_core::i18n::set_lang(jview_core::i18n::detect_from_env());
     let a: Vec<String> = std::env::args().collect();
+    help::check_args(&a);
     let enc = a.iter().position(|s| s == "--enc").map(|i| a[i + 1].clone());
     match a.get(1).map(|s| s.as_str()) {
         Some("info") => {
@@ -369,18 +362,23 @@ fn main() {
         }
         Some("gen") => generate(&a[2], a[3].parse().unwrap(), a.get(4).map(|s| s.as_str()).unwrap_or("records")),
         Some("--version") | Some("-V") | Some("version") => println!("jview-cli {}", jview_core::version()),
-        _ => {
-            let ver = jview_core::version();
-            eprintln!(
-                "{}",
-                tr!(
-                    "jview-cli {ver} — консольна утиліта JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ШЛЯХ 0/5/2] [З_ЯКОГО] [СКІЛЬКИ]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВИХІД [pretty|min|asis|yaml|xml|json] [ШЛЯХ 0/5/2]\n  jview-cli convert ФАЙЛ ВИХІД.yaml|.xml|.json [ШЛЯХ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli replace ФАЙЛ ВИХІД ТЕКСТ ЗАМІНА [-c] [-r] [-w] [--keys|--values]\n  jview-cli csv ФАЙЛ ВИХІД [ШЛЯХ 0/5/2] [--semicolon]\n  jview-cli diff ФАЙЛ1 ФАЙЛ2 [--max N]\n  jview-cli validate ФАЙЛ СХЕМА [--max N]\n  jview-cli schema ФАЙЛ [ВИХІД]\n  jview-cli --version\n\n  --enc КОДУВАННЯ — відкрити в заданому кодуванні\n  --entry ІМ'Я — який файл відкрити з ZIP\n  Мова: змінна JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — консольная утилита JView\n\n  jview-cli info ФАЙЛ\n  jview-cli ls ФАЙЛ [ПУТЬ 0/5/2] [С_КАКОГО] [СКОЛЬКО]\n  jview-cli gen ФАЙЛ МЕГАБАЙТ [records|tiny|ndjson|xml]\n  jview-cli save ФАЙЛ ВЫХОД [pretty|min|asis|yaml|xml|json] [ПУТЬ 0/5/2]\n  jview-cli convert ФАЙЛ ВЫХОД.yaml|.xml|.json [ПУТЬ 0/5/2]\n  jview-cli stats ФАЙЛ\n  jview-cli find ФАЙЛ ТЕКСТ [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli replace ФАЙЛ ВЫХОД ТЕКСТ ЗАМЕНА [-c] [-r] [-w] [--keys|--values]\n  jview-cli csv ФАЙЛ ВЫХОД [ПУТЬ 0/5/2] [--semicolon]\n  jview-cli diff ФАЙЛ1 ФАЙЛ2 [--max N]\n  jview-cli validate ФАЙЛ СХЕМА [--max N]\n  jview-cli schema ФАЙЛ [ВЫХОД]\n  jview-cli --version\n\n  --enc КОДИРОВКА — открыть в заданной кодировке\n  --entry ИМЯ — какой файл открыть из ZIP\n  Язык: переменная JVIEW_LANG=uk|ru|en",
-                    "jview-cli {ver} — JView command-line tool\n\n  jview-cli info FILE\n  jview-cli ls FILE [PATH 0/5/2] [FROM] [COUNT]\n  jview-cli gen FILE MEGABYTES [records|tiny|ndjson|xml]\n  jview-cli save FILE OUT [pretty|min|asis|yaml|xml|json] [PATH 0/5/2]\n  jview-cli convert FILE OUT.yaml|.xml|.json [PATH 0/5/2]\n  jview-cli stats FILE\n  jview-cli find FILE TEXT [-c] [-r] [-w] [--keys|--values|--query] [--max N]\n  jview-cli replace FILE OUT TEXT REPLACEMENT [-c] [-r] [-w] [--keys|--values]\n  jview-cli csv FILE OUT [PATH 0/5/2] [--semicolon]\n  jview-cli diff FILE1 FILE2 [--max N]\n  jview-cli validate FILE SCHEMA [--max N]\n  jview-cli schema FILE [OUT]\n  jview-cli --version\n\n  --enc ENCODING — open with the given encoding\n  --entry NAME — which file to open from a ZIP\n  Language: JVIEW_LANG=uk|ru|en"
-                )
-            );
+        Some("help") | Some("--help") | Some("-h") => match a.get(2) {
+            Some(c) => match help::command(c) {
+                Some(t) => print!("{t}"),
+                None => {
+                    eprintln!("{}", tr!("Немає такої команди: {c}", "Нет такой команды: {c}", "No such command: {c}"));
+                    eprint!("{}", help::short());
+                    std::process::exit(2)
+                }
+            },
+            None => print!("{}", help::full()),
+        },
+        None => print!("{}", help::short()),
+        Some(c) => {
+            eprintln!("{}\n", tr!("Невідома команда: {c}", "Неизвестная команда: {c}", "Unknown command: {c}"));
+            eprint!("{}", help::short());
+            std::process::exit(2)
         }
-
     }
 }
 
