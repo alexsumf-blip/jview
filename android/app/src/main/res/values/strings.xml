@@ -42,7 +42,7 @@
     <string name="level_n">Level %1$d</string>
     <string name="expanded_level">Expanded to level %1$d</string>
     <string name="expanded_level_partial">Expanded to level %1$d partially: too many nodes</string>
-    <string name="menu_goto_error">Go to error</string>
+    <string name="menu_goto_error">Errors in the file: where and what was fixed</string>
     <string name="menu_language">Language…</string>
     <string name="menu_theme">Theme…</string>
     <string name="menu_decode_unicode">Decode \\uXXXX in value</string>
@@ -121,6 +121,9 @@
     <string name="watch_unavailable">This file was received as a copy, so changes can\'t be followed</string>
     <string name="phase_unpack">Unpacking</string>
     <string name="phase_convert">Converting to JSON</string>
+    <string name="phase_repair">Repairing errors</string>
+    <string name="repaired_text">%1$s\n\nThe file had errors, JView repaired them (%2$d):\n\n%3$s\nThe file itself is unchanged. A repaired copy is shown; you can save it via “Save as”.</string>
+    <string name="error_text">%1$s\n\nError at line %2$d, column %3$d (byte %4$d):\n%5$s\n\n%6$s\nIt could not be repaired automatically. The data is shown up to the error.</string>
     <string name="choose_in_archive">Which file to open from the archive?</string>
     <string name="menu_table">Table and CSV…</string>
     <string name="table_title">Table</string>

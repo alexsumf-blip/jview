@@ -89,9 +89,31 @@ fn main() {
             println!("{}", tr!("значень верхнього рівня: {roots}", "значений верхнего уровня: {roots}", "top-level values: {roots}"));
             println!("{}", tr!("великих контейнерів: {big}, контрольних точок: {cps}", "больших контейнеров: {big}, контрольных точек: {cps}", "big containers: {big}, checkpoints: {cps}"));
             println!("{}", tr!("макс. глибина: {depth}", "макс. глубина: {depth}", "max depth: {depth}"));
+            if !doc.repairs.is_empty() {
+                let n = doc.repairs.len();
+                println!(
+                    "{}",
+                    tr!(
+                        "ВИПРАВЛЕНО помилок: {n} (показано виправлену копію, файл не змінено; зберегти її: jview-cli save ФАЙЛ НОВИЙ.json):",
+                        "ИСПРАВЛЕНО ошибок: {n} (показана исправленная копия, файл не изменён; сохранить её: jview-cli save ФАЙЛ НОВЫЙ.json):",
+                        "REPAIRED errors: {n} (a repaired copy is shown, the file is unchanged; save it: jview-cli save FILE NEW.json):"
+                    )
+                );
+                print!("{}", doc.repairs_text(50));
+            }
             if let Some(e) = &ix.error {
                 let (off, msg) = (e.offset, &e.message);
-                println!("{}", tr!("ПОМИЛКА в позиції {off}: {msg}", "ОШИБКА в позиции {off}: {msg}", "ERROR at offset {off}: {msg}"));
+                let c = doc.error_context().unwrap();
+                let (l, col) = (c.line, c.col);
+                println!(
+                    "{}",
+                    tr!(
+                        "ПОМИЛКА в рядку {l}, позиції {col} (байт {off}): {msg}",
+                        "ОШИБКА в строке {l}, позиции {col} (байт {off}): {msg}",
+                        "ERROR at line {l}, column {col} (byte {off}): {msg}"
+                    )
+                );
+                print!("{}", c.snippet);
             }
         }
         Some("ls") => {

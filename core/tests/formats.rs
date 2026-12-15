@@ -98,11 +98,32 @@ fn jsonc_in_json_file_is_retried() {
 }
 
 #[test]
-fn broken_json_stays_json() {
+fn broken_json_is_repaired() {
     let (_d, doc) = open("bad.json", b"{\"a\": 1, \"b\": }");
     assert_eq!(doc.source, None);
-    assert!(doc.index.error.is_some());
+    assert!(doc.index.error.is_none());
     assert_eq!(doc.format_name(), "JSON");
+    assert_eq!(doc.repairs.len(), 1);
+    assert_eq!((doc.repairs[0].line, doc.repairs[0].col), (1, 15));
+    assert!(json(&doc)["b"].is_null());
+    assert!(jview_core::edit::check_document(&doc).is_err());
+    // обрезанный файл
+    let (_d, doc) = open("cut.json", b"[{\"id\": 1}, {\"id\": 2, \"name\": \"Ann");
+    assert!(doc.index.error.is_none());
+    assert_eq!(json(&doc)[1]["name"], "Ann");
+    assert!(doc.repairs_text(10).contains('•'));
+}
+
+#[test]
+fn unrepairable_json_shows_context() {
+    let mut src = b"{\"a\": 1,\n \"b\": ".to_vec();
+    src.extend(std::iter::repeat_n(b'@', 20_000));
+    let (_d, doc) = open("bad.json", &src);
+    assert!(doc.index.error.is_some());
+    assert!(doc.repairs.is_empty());
+    let c = doc.error_context().unwrap();
+    assert_eq!(c.line, 2);
+    assert!(c.snippet.contains('^'));
 }
 
 #[test]

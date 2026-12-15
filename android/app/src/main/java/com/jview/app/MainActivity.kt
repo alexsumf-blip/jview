@@ -1004,6 +1004,7 @@ class MainActivity : Activity() {
         val what = when (phase) {
             8 -> getString(R.string.phase_unpack)
             11 -> getString(R.string.phase_convert)
+            12 -> getString(R.string.phase_repair)
             0 -> getString(R.string.phase_detect)
             1 -> getString(R.string.phase_decode)
             else -> getString(R.string.phase_index)
@@ -1054,6 +1055,16 @@ class MainActivity : Activity() {
         S.multi = info.optBoolean("multi")
         S.error = if (info.isNull("error")) null else info.optString("error")
         S.errorOffset = info.optLong("errorOffset", -1)
+        val repairs = info.optInt("repairs", 0)
+        S.repairAt = if (repairs > 0) info.optLong("repairAt", -1) else -1L
+        S.fileErrors = when {
+            repairs > 0 -> getString(R.string.repaired_text, name, repairs, info.optString("repairsText"))
+            S.error != null -> getString(
+                R.string.error_text, name, info.optLong("errorLine"), info.optLong("errorCol"), S.errorOffset,
+                S.error ?: "", info.optString("errorContext")
+            )
+            else -> null
+        }
         S.clearTree()
         S.roots.addAll(S.parseItems(Native.top(h), 0))
         S.diag("Core: size ${S.size}, encoding ${S.encodingName}, top-level values ${S.roots.size}, error: ${S.error ?: "none"}")
@@ -1085,7 +1096,7 @@ class MainActivity : Activity() {
                 .setMessage(if (S.size == 0L) R.string.file_empty else R.string.no_values)
                 .setPositiveButton(R.string.ok, null).show()
         }
-        if (after == -1L) S.error?.let { a.toast(a.getString(R.string.file_damaged, it)) }
+        if (after == -1L && S.fileErrors != null) a.showFileErrors()
         a.refreshAll()
         a.runPendingScenario()
     }
@@ -1326,12 +1337,33 @@ class MainActivity : Activity() {
     }
 
     private fun gotoError() {
-        if (S.errorOffset < 0) {
+        val at = if (S.errorOffset >= 0) S.errorOffset - 1 else S.repairAt
+        if (at < -1 || S.fileErrors == null) {
             toast(getString(R.string.no_errors))
             return
         }
-        reveal(maxOf(0, S.errorOffset - 1))
-        AlertDialog.Builder(this).setTitle(R.string.error_in_file).setMessage(getString(R.string.error_at, S.errorOffset, S.error ?: "")).setPositiveButton(R.string.ok, null).show()
+        reveal(maxOf(0, at))
+        showFileErrors()
+    }
+
+    /** Окно «Ошибки в файле»: что исправлено или где ошибка (моноширинным шрифтом, с прокруткой). */
+    private fun showFileErrors() {
+        val text = S.fileErrors ?: return
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val tv = TextView(this).apply {
+            setText(text)
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 13f
+            setTextIsSelectable(true)
+            setHorizontallyScrolling(true)
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val hs = android.widget.HorizontalScrollView(this).apply { addView(tv) }
+        val sv = android.widget.ScrollView(this).apply { addView(hs) }
+        AlertDialog.Builder(this).setTitle(R.string.error_in_file).setView(sv)
+            .setPositiveButton(R.string.ok, null)
+            .setNeutralButton(R.string.copy) { _, _ -> copy(text, getString(R.string.copied)) }
+            .show()
     }
 
     // ---------------- значение ----------------

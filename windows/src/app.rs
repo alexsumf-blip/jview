@@ -70,6 +70,7 @@ const CMD_COPY_VALUE: u16 = 1010;
 const CMD_COPY_PATH: u16 = 1011;
 const CMD_COPY_KEY: u16 = 1012;
 const CMD_GOTO_ERROR: u16 = 1013;
+const CMD_PROBLEMS: u16 = 1016;
 const CMD_FIND: u16 = 1020;
 const CMD_REPLACE: u16 = 1025;
 const CMD_NEXT: u16 = 1021;
@@ -642,6 +643,8 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F2, cmd: CMD_EDIT_RENAME },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'W' as u16, cmd: CMD_TAB_CLOSE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_F4, cmd: CMD_TAB_CLOSE },
+            ACCEL { fVirt: FVIRTKEY, key: VK_F4, cmd: CMD_GOTO_ERROR },
+            ACCEL { fVirt: FVIRTKEY, key: VK_F8, cmd: CMD_PROBLEMS },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_TAB, cmd: CMD_TAB_NEXT },
             ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: VK_TAB, cmd: CMD_TAB_PREV },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: VK_NEXT, cmd: CMD_TAB_NEXT },
@@ -1298,7 +1301,8 @@ unsafe fn build_menu(a: &App) {
         add(edit, CMD_REPLACE, &tr!("За&мінити…\tCtrl+H", "За&менить…\tCtrl+H", "&Replace…\tCtrl+H"));
         add(edit, CMD_PREV, &tr!("Попередній збіг\tShift+F3", "Предыдущее совпадение\tShift+F3", "Previous match\tShift+F3"));
         sep(edit);
-        add(edit, CMD_GOTO_ERROR, &tr!("Перейти до &помилки у файлі", "Перейти к &ошибке в файле", "Go to &error in file"));
+        add(edit, CMD_GOTO_ERROR, &tr!("Перейти до &помилки у файлі\tF4", "Перейти к &ошибке в файле\tF4", "Go to &error in file\tF4"));
+        add(edit, CMD_PROBLEMS, &tr!("Помилки у файлі: де і що &виправлено…\tF8", "Ошибки в файле: где и что &исправлено…\tF8", "Errors in the file: where and what was &fixed…\tF8"));
         sep(edit);
         add(edit, CMD_EDIT_MODE, &tr!("Режим р&едагування\tCtrl+E", "Режим р&едактирования\tCtrl+E", "Editing &mode\tCtrl+E"));
         add(edit, CMD_EDIT_VALUE, &tr!("Змінити з&начення\tF2", "Изменить з&начение\tF2", "Edit &value\tF2"));
@@ -1581,6 +1585,7 @@ fn open_path(a: &Rc<App>, path: PathBuf) {
                     Phase::Indexing => 2,
                     Phase::Unpacking => 3,
                     Phase::Converting => 4,
+                    Phase::Repairing => 5,
                 };
                 unsafe { PostMessageW(hwnd as HWND, WM_OPEN_PROGRESS, code, pm as isize) };
             }
@@ -1695,12 +1700,62 @@ fn show_doc(a: &Rc<App>, path: &Path, doc: Arc<Document>, after: AfterOpen, quie
                 MB_ICONINFORMATION,
             );
         }
+    } else if !doc.repairs.is_empty() {
+        let n = doc.repairs.len();
+        a.set_status(
+            0,
+            &tr!(
+                "У файлі були помилки — виправлено: {n}. Показано виправлену копію (F8 — що виправлено)",
+                "В файле были ошибки — исправлено: {n}. Показана исправленная копия (F8 — что исправлено)",
+                "The file had errors — repaired: {n}. A repaired copy is shown (F8 — what was fixed)"
+            ),
+        );
+        if !quiet {
+            show_problems(a, &doc);
+        }
     } else if let Some(e) = &doc.index.error {
         let (off, msg) = (e.offset, &e.message);
-        a.set_status(0, &tr!("Помилка в позиції {off}: {msg} (показано до неї)", "Ошибка в позиции {off}: {msg} (показано до неё)", "Error at offset {off}: {msg} (shown up to it)"));
+        let (l, c) = doc.error_context().map(|c| (c.line, c.col)).unwrap_or((0, 0));
+        a.set_status(
+            0,
+            &tr!(
+                "Помилка в рядку {l}, позиції {c}: {msg} (показано до неї; F8 — подробиці)",
+                "Ошибка в строке {l}, позиции {c}: {msg} (показано до неё; F8 — подробности)",
+                "Error at line {l}, column {c}: {msg} (shown up to it; F8 — details)"
+            ),
+        );
+        let _ = off;
+        if !quiet {
+            show_problems(a, &doc);
+        }
     }
     unsafe { layout(a) };
     tabs::redraw(a);
+}
+
+/// Окно «Ошибки в файле»: что исправлено или где ошибка (с текстом вокруг).
+fn show_problems(a: &App, doc: &Document) {
+    let name = doc.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let text = if !doc.repairs.is_empty() {
+        let n = doc.repairs.len();
+        let list = doc.repairs_text(500);
+        tr!(
+            "{name}\n\nУ файлі були помилки, JView їх виправив ({n}):\n\n{list}\nСам файл не змінено. Показано виправлену копію; зберегти її — Ctrl+S.",
+            "{name}\n\nВ файле были ошибки, JView их исправил ({n}):\n\n{list}\nСам файл не изменён. Показана исправленная копия; сохранить её — Ctrl+S.",
+            "{name}\n\nThe file had errors, JView repaired them ({n}):\n\n{list}\nThe file itself is unchanged. A repaired copy is shown; save it with Ctrl+S."
+        )
+    } else if let (Some(e), Some(c)) = (&doc.index.error, doc.error_context()) {
+        let (l, col, msg, off, snip) = (c.line, c.col, &e.message, e.offset, &c.snippet);
+        tr!(
+            "{name}\n\nПомилка в рядку {l}, позиції {col} (байт {off}):\n{msg}\n\n{snip}\nВиправити автоматично не вдалося. Дані показано до місця помилки; F4 — перейти до неї в дереві.",
+            "{name}\n\nОшибка в строке {l}, позиции {col} (байт {off}):\n{msg}\n\n{snip}\nИсправить автоматически не удалось. Данные показаны до места ошибки; F4 — перейти к ней в дереве.",
+            "{name}\n\nError at line {l}, column {col} (byte {off}):\n{msg}\n\n{snip}\nIt could not be repaired automatically. The data is shown up to the error; F4 jumps to it in the tree."
+        )
+    } else {
+        message(a, &tr!("У файлі немає помилок.", "В файле нет ошибок.", "The file has no errors."), MB_ICONINFORMATION);
+        return;
+    };
+    unsafe { helpwin::show_text(a, &tr!("Помилки у файлі", "Ошибки в файле", "Errors in the file"), &text, true) };
 }
 
 fn on_open_done(a: &Rc<App>) {
@@ -3283,7 +3338,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     CMD_NEXT => step_result(&a, 1),
                     CMD_PREV => step_result(&a, -1),
                     CMD_GOTO_ERROR => {
-                        let off = a.doc().and_then(|d| d.index.error.as_ref().map(|e| e.offset));
+                        // ошибка; в исправленном файле — первое исправление
+                        let off = a.doc().and_then(|d| d.index.error.as_ref().map(|e| e.offset).or_else(|| d.repairs.first().map(|f| f.at + 1)));
                         match off {
                             Some(o) => {
                                 reveal(&a, o.saturating_sub(1));
@@ -3292,6 +3348,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             None => message(&a, &tr!("У файлі немає помилок.", "В файле нет ошибок.", "The file has no errors."), MB_ICONINFORMATION),
                         }
                     }
+                    CMD_PROBLEMS => match a.doc() {
+                        Some(d) => show_problems(&a, &d),
+                        None => message(&a, &tr!("Спочатку відкрийте файл.", "Сначала откройте файл.", "Open a file first."), MB_ICONINFORMATION),
+                    },
                     CMD_DECODE_UNICODE => {
                         let on = !a.settings.borrow().decode_unicode;
                         a.settings.borrow_mut().decode_unicode = on;
@@ -3434,6 +3494,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     1 => tr!("Перекодування", "Перекодирование", "Converting encoding"),
                     3 => tr!("Розпакування", "Распаковка", "Unpacking"),
                     4 => tr!("Перетворення в JSON", "Преобразование в JSON", "Converting to JSON"),
+                    5 => tr!("Виправлення помилок", "Исправление ошибок", "Repairing errors"),
                     _ => tr!("Індексація", "Индексация", "Indexing"),
                 };
                 a.set_progress(0, &format!("{phase}… {}%", lp / 10), lp as usize);

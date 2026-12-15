@@ -14,6 +14,7 @@ pub mod nav;
 pub mod node;
 pub mod outline;
 pub mod query;
+pub mod repair;
 pub mod replace;
 pub mod search;
 pub mod validate;
@@ -55,6 +56,8 @@ pub enum Phase {
     Decoding,
     /// Перевод YAML / TOML / JSON5 в JSON.
     Converting,
+    /// Исправление ошибок в JSON.
+    Repairing,
     /// Построение индекса.
     Indexing,
 }
@@ -180,6 +183,8 @@ pub struct Document {
     pub packed: Option<String>,
     /// Файл в другом формате (YAML, TOML, JSON5), переведённый в JSON для просмотра.
     pub source: Option<convert::Source>,
+    /// Ошибки, исправленные при открытии (показывается исправленный текст).
+    pub repairs: Vec<repair::Fix>,
 }
 
 impl Document {
@@ -297,8 +302,8 @@ impl Document {
                     (None, Some(Ok(index))) => {
                         let encoding = Detected { encoding: TextEncoding::Utf8, bom_len: 0, source: DetectSource::ValidUtf8 };
                         let format = if index.xml { Format::Xml } else { Format::Json };
-                        let doc = Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index, packed: None, stamp, source: None };
-                        return Ok(doc.retry_as_json5(opts, progress));
+                        let doc = Document { storage: src, base: 0, path: path.to_path_buf(), file_size, encoding, format, index, packed: None, stamp, source: None, repairs: Vec::new() };
+                        return Ok(doc.retry_as_json5(opts, progress).retry_repair(opts, progress));
                     }
                     (None, None) => unreachable!(),
                     (Some(b), _) => encoding::guess_legacy(bytes, b),
@@ -340,8 +345,8 @@ impl Document {
         let index = if source.is_some() { index::build(data, &mut |d, t| progress(Phase::Indexing, d, t)) } else { build_index(data, &mut |d, t| progress(Phase::Indexing, d, t)) }
             .map_err(|_| OpenError::Cancelled)?;
         let format = if index.xml { Format::Xml } else { Format::Json };
-        let doc = Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index, packed: None, stamp, source };
-        Ok(if source.is_none() { doc.retry_as_json5(opts, progress) } else { doc })
+        let doc = Document { storage, base, path: path.to_path_buf(), file_size, encoding: detected, format, index, packed: None, stamp, source, repairs: Vec::new() };
+        Ok(if source.is_none() { doc.retry_as_json5(opts, progress).retry_repair(opts, progress) } else { doc })
     }
 
     /// JSON с ошибкой разбора, но похожий на JSON с комментариями (JSONC / JSON5):
@@ -359,6 +364,47 @@ impl Document {
             return self;
         }
         Document { storage, base: 0, index, format: Format::Json, source: Some(convert::Source::Json5), ..self }
+    }
+
+    /// JSON с ошибкой: попробовать исправить (запятые, скобки, кавычки,
+    /// обрезанный конец…). Получилось — показать исправленный текст и список исправлений.
+    fn retry_repair(self, opts: &OpenOptions, progress: &mut dyn FnMut(Phase, u64, u64) -> bool) -> Document {
+        const MAX: usize = 256 << 20;
+        if self.index.error.is_none() || self.index.xml || self.source.is_some() || self.data().len() > MAX {
+            return self;
+        }
+        let Ok(Some((text, fixes))) = repair::repair(self.data(), &mut |d, t| progress(Phase::Repairing, d, t)) else { return self };
+        let tmp = match &opts.temp_dir {
+            Some(d) => tempfile::tempfile_in(d),
+            None => tempfile::tempfile(),
+        };
+        let Ok(mut tmp) = tmp else { return self };
+        if std::io::Write::write_all(&mut tmp, &text).is_err() {
+            return self;
+        }
+        drop(text);
+        let Ok(storage) = Storage::map(&tmp) else { return self };
+        let Ok(index) = index::build(storage.bytes(), &mut |d, t| progress(Phase::Indexing, d, t)) else { return self };
+        if index.error.is_some() {
+            return self;
+        }
+        Document { storage, base: 0, index, format: Format::Json, repairs: fixes, ..self }
+    }
+
+    /// Место ошибки разбора: строка, позиция и текст вокруг.
+    pub fn error_context(&self) -> Option<repair::ErrorContext> {
+        let e = self.index.error.as_ref()?;
+        Some(repair::context(self.data(), e.offset, 2))
+    }
+
+    /// Список исправлений для показа: не больше `max` строк.
+    pub fn repairs_text(&self, max: usize) -> String {
+        let mut s: String = self.repairs.iter().take(max).map(|f| format!("• {}\n", f.describe())).collect();
+        if self.repairs.len() > max {
+            let more = self.repairs.len() - max;
+            s.push_str(&tr!("…і ще {more}\n", "…и ещё {more}\n", "…and {more} more\n"));
+        }
+        s
     }
 
     /// Название формата для строки состояния: JSON, XML, YAML, TOML, JSON5.

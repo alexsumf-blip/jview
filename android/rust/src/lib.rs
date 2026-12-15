@@ -219,6 +219,7 @@ pub extern "system" fn Java_com_jview_app_Native_open<'l>(
             Phase::Indexing => 2,
             Phase::Unpacking => 8,
             Phase::Converting => 11,
+            Phase::Repairing => 12,
         };
         call_progress(&mut env, &listener, code, d, t)
     });
@@ -437,13 +438,19 @@ pub extern "system" fn Java_com_jview_app_Native_info<'l>(mut env: JNIEnv<'l>, _
         d.is_multi_root(),
         d.format_name()
     ));
-    match &d.index.error {
-        Some(e) => {
+    // исправленные ошибки: сколько, список, где первое (в показанном тексте)
+    out.push_str(&format!("\"repairs\":{},\"repairAt\":{},\"repairsText\":", d.repairs.len(), d.repairs.first().map_or(-1, |f| f.at as i64)));
+    json_str(&mut out, &d.repairs_text(300));
+    out.push(',');
+    match (&d.index.error, d.error_context()) {
+        (Some(e), Some(c)) => {
             out.push_str("\"error\":");
             json_str(&mut out, &e.message);
-            out.push_str(&format!(",\"errorOffset\":{}}}", e.offset));
+            out.push_str(&format!(",\"errorOffset\":{},\"errorLine\":{},\"errorCol\":{},\"errorContext\":", e.offset, c.line, c.col));
+            json_str(&mut out, &c.snippet);
+            out.push('}');
         }
-        None => out.push_str("\"error\":null,\"errorOffset\":-1}"),
+        _ => out.push_str("\"error\":null,\"errorOffset\":-1}"),
     }
     ret_str(&mut env, &out)
 }
