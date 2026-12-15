@@ -92,6 +92,11 @@ const CMD_EDIT_VALUE: u16 = 1701;
 const CMD_EDIT_RENAME: u16 = 1702;
 const CMD_EDIT_DELETE: u16 = 1703;
 const CMD_EDIT_UNDO: u16 = 1704;
+/// Свернуть всё (уровень 0) и развернуть до уровня 1…9.
+const CMD_LEVEL_BASE: u16 = 1710;
+const LEVEL_MAX: u16 = 9;
+/// Сколько узлов дерева можно добавить при «развернуть до уровня».
+const LEVEL_NODE_LIMIT: usize = 50_000;
 const CMD_ENC_AUTO: u16 = 1100;
 const CMD_ENC_BASE: u16 = 1101;
 const CMD_RECENT_BASE: u16 = 1200;
@@ -580,6 +585,16 @@ pub fn run() {
             ACCEL { fVirt: FVIRTKEY | FALT, key: VK_RIGHT, cmd: CMD_FORWARD },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'T' as u16, cmd: CMD_TABLE },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'N' as u16, cmd: CMD_TAB_NEW },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'0' as u16, cmd: CMD_LEVEL_BASE },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'1' as u16, cmd: CMD_LEVEL_BASE + 1 },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'2' as u16, cmd: CMD_LEVEL_BASE + 2 },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'3' as u16, cmd: CMD_LEVEL_BASE + 3 },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'4' as u16, cmd: CMD_LEVEL_BASE + 4 },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'5' as u16, cmd: CMD_LEVEL_BASE + 5 },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'6' as u16, cmd: CMD_LEVEL_BASE + 6 },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'7' as u16, cmd: CMD_LEVEL_BASE + 7 },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'8' as u16, cmd: CMD_LEVEL_BASE + 8 },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'9' as u16, cmd: CMD_LEVEL_BASE + 9 },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'E' as u16, cmd: CMD_EDIT_MODE },
             ACCEL { fVirt: FVIRTKEY, key: VK_F2, cmd: CMD_EDIT_VALUE },
             ACCEL { fVirt: FVIRTKEY | FSHIFT, key: VK_F2, cmd: CMD_EDIT_RENAME },
@@ -1201,6 +1216,13 @@ unsafe fn build_menu(a: &App) {
         let view = CreatePopupMenu();
         add(view, CMD_WRAP, &tr!("&Перенесення рядків у значенні", "&Перенос строк в значении", "&Wrap lines in value"));
         add(view, CMD_WATCH, &tr!("&Стежити за файлом (як tail -f)\tCtrl+L", "&Следить за файлом (как tail -f)\tCtrl+L", "&Follow file changes (like tail -f)\tCtrl+L"));
+        let levels = CreatePopupMenu();
+        add(levels, CMD_LEVEL_BASE, &tr!("&Згорнути все\tCtrl+0", "&Свернуть всё\tCtrl+0", "&Collapse all\tCtrl+0"));
+        sep(levels);
+        for n in 1..=LEVEL_MAX {
+            add(levels, CMD_LEVEL_BASE + n, &tr!("Розгорнути до рівня &{n}\tCtrl+{n}", "Развернуть до уровня &{n}\tCtrl+{n}", "Expand to level &{n}\tCtrl+{n}"));
+        }
+        popup(view, levels, &tr!("Згорнути / &розгорнути до рівня", "Свернуть / &развернуть до уровня", "Collapse / &expand to level"));
         add(view, CMD_DECODE_UNICODE, &tr!("&Розкодовувати \\uXXXX у значенні", "&Раскодировать \\uXXXX в значении", "&Decode \\uXXXX in value"));
         sep(view);
         add(view, CMD_STATS, &tr!("&Статистика файлу\tCtrl+I", "&Статистика файла\tCtrl+I", "File &statistics\tCtrl+I"));
@@ -1790,6 +1812,84 @@ unsafe fn reveal(a: &App, off: u64) {
             send(a.tree.get(), TVM_ENSUREVISIBLE, 0, parent);
             record_selection(a);
         }
+    }
+}
+
+/// Свернуть всё и раскрыть дерево на `level` уровней вглубь (0 — только корни).
+/// Узлы раскрываются по уровням (сначала все первого уровня, потом второго…),
+/// пока не добавлено `LEVEL_NODE_LIMIT` узлов: так огромный файл не подвесит окно.
+fn expand_to_level(a: &App, level: usize) {
+    if a.doc().is_none() {
+        return;
+    }
+    unsafe {
+        let tree = a.tree.get();
+        let first = |it: isize| send(tree, TVM_GETNEXTITEM, TVGN_CHILD as usize, it);
+        let next = |it: isize| send(tree, TVM_GETNEXTITEM, TVGN_NEXT as usize, it);
+        let expanded = |it: isize| send(tree, TVM_GETITEMSTATE, it as usize, TVIS_EXPANDED as isize) as u32 & TVIS_EXPANDED != 0;
+        send(tree, WM_SETREDRAW, 0, 0);
+        // свернуть всё раскрытое (дети остаются в дереве — повторно не читаются)
+        fn collapse(tree: HWND, mut it: isize) {
+            unsafe {
+                while it != 0 {
+                    if send(tree, TVM_GETITEMSTATE, it as usize, TVIS_EXPANDED as isize) as u32 & TVIS_EXPANDED != 0 {
+                        collapse(tree, send(tree, TVM_GETNEXTITEM, TVGN_CHILD as usize, it));
+                        send(tree, TVM_EXPAND, TVE_COLLAPSE as usize, it);
+                    }
+                    it = send(tree, TVM_GETNEXTITEM, TVGN_NEXT as usize, it);
+                }
+            }
+        }
+        collapse(tree, send(tree, TVM_GETNEXTITEM, TVGN_ROOT as usize, 0));
+        // раскрытие по уровням
+        let mut layer = Vec::new();
+        let mut it = send(tree, TVM_GETNEXTITEM, TVGN_ROOT as usize, 0);
+        while it != 0 {
+            layer.push(it);
+            it = next(it);
+        }
+        let start_nodes = a.nodes.borrow().len();
+        let mut truncated = false;
+        'outer: for _ in 0..level {
+            let mut below = Vec::new();
+            for &item in &layer {
+                if a.nodes.borrow().len() - start_nodes > LEVEL_NODE_LIMIT {
+                    truncated = true;
+                    break 'outer;
+                }
+                send(tree, TVM_EXPAND, TVE_EXPAND as usize, item);
+                if !expanded(item) {
+                    continue;
+                }
+                let mut c = first(item);
+                while c != 0 {
+                    below.push(c);
+                    c = next(c);
+                }
+            }
+            if below.is_empty() {
+                break;
+            }
+            layer = below;
+        }
+        send(tree, WM_SETREDRAW, 1, 0);
+        InvalidateRect(tree, std::ptr::null(), 1);
+        let sel = send(tree, TVM_GETNEXTITEM, TVGN_CARET as usize, 0);
+        if sel != 0 {
+            send(tree, TVM_ENSUREVISIBLE, 0, sel);
+        }
+        a.set_status(
+            2,
+            &match (level, truncated) {
+                (0, _) => tr!("Усе згорнуто", "Всё свёрнуто", "All collapsed"),
+                (n, false) => tr!("Розгорнуто до рівня {n}", "Развёрнуто до уровня {n}", "Expanded to level {n}"),
+                (n, true) => tr!(
+                    "Розгорнуто до рівня {n} частково: вузлів дуже багато",
+                    "Развёрнуто до уровня {n} частично: узлов очень много",
+                    "Expanded to level {n} partially: too many nodes"
+                ),
+            },
+        );
     }
 }
 
@@ -3051,6 +3151,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     CMD_BM_CLEAR => clear_bookmarks(&a),
                     _ if (CMD_BM_BASE..CMD_BM_BASE + nav::MARKS_MAX as u16).contains(&id) => goto_bookmark(&a, (id - CMD_BM_BASE) as usize),
                     CMD_TABLE => tablewin::open_table(&a),
+                    _ if (CMD_LEVEL_BASE..=CMD_LEVEL_BASE + LEVEL_MAX).contains(&id) => expand_to_level(&a, (id - CMD_LEVEL_BASE) as usize),
                     CMD_NEXT => step_result(&a, 1),
                     CMD_PREV => step_result(&a, -1),
                     CMD_GOTO_ERROR => {

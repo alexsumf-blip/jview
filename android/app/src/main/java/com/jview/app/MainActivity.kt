@@ -49,6 +49,8 @@ class MainActivity : Activity() {
         private const val REQ_SAVE = 2
         private const val REQ_CSV = 3
         private const val MAX_HITS = 1_000_000
+        /** Сколько узлов может быть видно после «развернуть до уровня». */
+        private const val LEVEL_NODE_LIMIT = 50_000
         private const val VALUE_MAX = 256 * 1024
         private const val COPY_MAX = 512 * 1024
         private const val MAX_RECENT = 10
@@ -330,6 +332,7 @@ class MainActivity : Activity() {
             R.id.action_table -> showTable()
             R.id.action_copy_path -> S.selected?.let { copy(Native.path(S.handle, it.node), getString(R.string.path_copied)) }
             R.id.action_collapse -> collapseAll()
+            R.id.action_expand_level -> chooseLevel()
             R.id.action_watch -> {
                 S.watch = !S.watch
                 item.isChecked = S.watch
@@ -1090,6 +1093,22 @@ class MainActivity : Activity() {
         S.visible.clear()
         S.visible.addAll(S.roots)
         treeAdapter.notifyDataSetChanged()
+    }
+
+    /** Выбор: свернуть всё или раскрыть дерево на 1…9 уровней. */
+    private fun chooseLevel() {
+        if (S.handle == 0L) return
+        val names = arrayOf(getString(R.string.menu_collapse)) + (1..9).map { getString(R.string.level_n, it) }
+        AlertDialog.Builder(this).setTitle(R.string.menu_expand_level)
+            .setItems(names) { _, i -> expandToLevel(i) }
+            .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun expandToLevel(level: Int) {
+        val truncated = S.expandToLevel(level, LEVEL_NODE_LIMIT)
+        treeAdapter.notifyDataSetChanged()
+        S.selected?.let { sel -> S.indexOf(sel).takeIf { it >= 0 }?.let { tree.setSelection(it) } }
+        if (level > 0) toast(getString(if (truncated) R.string.expanded_level_partial else R.string.expanded_level, level))
     }
 
     private fun collapseRec(it: Item) {

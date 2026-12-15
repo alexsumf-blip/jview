@@ -180,6 +180,43 @@ object AppState {
         visible.subList(pos + 1, end).clear()
     }
 
+    /**
+     * Свернуть всё и раскрыть дерево на `level` уровней (0 — только корни).
+     * Раскрывает по уровням, пока видимых узлов не больше `limit`.
+     * true — остановились из-за предела.
+     */
+    fun expandToLevel(level: Int, limit: Int): Boolean {
+        fun collapse(list: List<Item>) {
+            for (c in list) {
+                c.expanded = false
+                c.children?.let { collapse(it) }
+            }
+        }
+        collapse(roots)
+        var count = roots.size
+        var layer: List<Item> = roots
+        var truncated = false
+        loop@ for (d in 0 until level) {
+            val below = ArrayList<Item>()
+            for (it in layer) {
+                if (!it.hasKids) continue
+                val kids = childrenOf(it)
+                if (count + kids.size > limit) {
+                    truncated = true
+                    break@loop
+                }
+                it.expanded = true
+                count += kids.size
+                below.addAll(kids)
+            }
+            if (below.isEmpty()) break
+            layer = below
+        }
+        visible.clear()
+        flatten(roots, visible)
+        return truncated
+    }
+
     fun indexOf(item: Item): Int = visible.indexOfFirst { it === item }
 
     fun clearTree() {

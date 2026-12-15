@@ -16,6 +16,10 @@
     <string name="menu_encoding">Кодировка…</string>
     <string name="menu_copy_path">Копировать путь</string>
     <string name="menu_collapse">Свернуть всё</string>
+    <string name="menu_expand_level">Свернуть / развернуть до уровня…</string>
+    <string name="level_n">Уровень %1$d</string>
+    <string name="expanded_level">Развёрнуто до уровня %1$d</string>
+    <string name="expanded_level_partial">Развёрнуто до уровня %1$d частично: узлов очень много</string>
     <string name="menu_goto_error">Перейти к ошибке</string>
     <string name="menu_language">Язык…</string>
     <string name="menu_theme">Тема…</string>
