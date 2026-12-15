@@ -16,6 +16,17 @@
     <string name="menu_encoding">Encoding…</string>
     <string name="menu_copy_path">Copy path</string>
     <string name="menu_collapse">Collapse all</string>
+    <string name="menu_replace">Find and replace…</string>
+    <string name="replace_hint">Replace with ($1 — group in Regex)</string>
+    <string name="replace_all">Replace all</string>
+    <string name="replace_running">Replacing… %1$d%%</string>
+    <string name="replace_none">Nothing found — nothing to replace</string>
+    <string name="replace_cancelled">Replace cancelled</string>
+    <string name="replace_ask">Replacements: %1$d.\n\nWrite the changes to the open file, or save the result as a new file? Replacing in the file can\'t be undone.</string>
+    <string name="replace_ask_copy">Replacements: %1$d.\n\nThis file can\'t be changed: %2$s\n\nSave the result as a new file?</string>
+    <string name="replace_write">Write to file</string>
+    <string name="replace_save_copy">Save as new…</string>
+    <string name="replace_written">Replacements: %1$d — written to the file</string>
     <string name="menu_expand_level">Collapse / expand to level…</string>
     <string name="level_n">Level %1$d</string>
     <string name="expanded_level">Expanded to level %1$d</string>

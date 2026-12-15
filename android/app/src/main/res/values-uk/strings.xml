@@ -16,6 +16,17 @@
     <string name="menu_encoding">Кодування…</string>
     <string name="menu_copy_path">Копіювати шлях</string>
     <string name="menu_collapse">Згорнути все</string>
+    <string name="menu_replace">Знайти й замінити…</string>
+    <string name="replace_hint">Замінити на ($1 — група в Regex)</string>
+    <string name="replace_all">Замінити все</string>
+    <string name="replace_running">Заміна… %1$d%%</string>
+    <string name="replace_none">Нічого не знайдено — замінювати нічого</string>
+    <string name="replace_cancelled">Заміну скасовано</string>
+    <string name="replace_ask">Замін: %1$d.\n\nЗаписати зміни у відкритий файл чи зберегти результат у новий файл? Заміну у файлі не можна скасувати.</string>
+    <string name="replace_ask_copy">Замін: %1$d.\n\nЦей файл не можна змінити: %2$s\n\nЗберегти результат у новий файл?</string>
+    <string name="replace_write">Записати у файл</string>
+    <string name="replace_save_copy">Зберегти як новий…</string>
+    <string name="replace_written">Замін: %1$d — записано у файл</string>
     <string name="menu_expand_level">Згорнути / розгорнути до рівня…</string>
     <string name="level_n">Рівень %1$d</string>
     <string name="expanded_level">Розгорнуто до рівня %1$d</string>

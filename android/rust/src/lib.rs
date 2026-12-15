@@ -926,3 +926,57 @@ pub extern "system" fn Java_com_jview_app_Native_editWrite<'l>(
         }
     }
 }
+
+/// Поиск с заменой: документ с заменами пишется в fd (отсоединённый, закрываем мы).
+/// flags и scope — как у search. Возвращает число замен; -1 — отменено. Ошибка — исключение.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_jview_app_Native_replaceAll<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    h: jlong,
+    pattern: JString<'l>,
+    flags: jint,
+    scope: jint,
+    replacement: JString<'l>,
+    fd: jint,
+    listener: JObject<'l>,
+) -> jlong {
+    use std::io::Write;
+    // SAFETY: Kotlin передаёт отсоединённый дескриптор (detachFd), закрываем его мы.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let Some(s) = session(h) else { return -1 };
+    let o = jview_core::replace::ReplaceOptions {
+        find: SearchOptions {
+            pattern: jstr(&mut env, &pattern).unwrap_or_default(),
+            regex: flags & 1 != 0,
+            case_sensitive: flags & 2 != 0,
+            whole_word: flags & 4 != 0,
+            scope: match scope {
+                1 => Scope::Keys,
+                2 => Scope::Values,
+                3 => Scope::Query,
+                _ => Scope::All,
+            },
+            max_results: usize::MAX,
+        },
+        replacement: jstr(&mut env, &replacement).unwrap_or_default(),
+    };
+    if let Err(e) = jview_core::replace::check(&o) {
+        throw(&mut env, &e);
+        return -1;
+    }
+    let mut w = std::io::BufWriter::with_capacity(4 << 20, file);
+    let r = jview_core::replace::replace_all(&s.doc.view(), s.doc.head(), &o, &mut w, &mut |d, t| call_progress(&mut env, &listener, 10, d, t))
+        .and_then(|n| {
+            w.flush()?;
+            Ok(n)
+        });
+    match r {
+        Ok(Some(n)) => n as jlong,
+        Ok(None) => -1,
+        Err(e) => {
+            throw(&mut env, &e.to_string());
+            -1
+        }
+    }
+}

@@ -134,6 +134,10 @@ object AppState {
     var hitsTitle = ""
     var hitsVisible = false
     var searchVisible = false
+    /** Строка «Заменить на» в панели поиска. */
+    var replaceVisible = false
+    /** Результат замены, который ждёт выбора места сохранения. */
+    var replaceTmp: java.io.File? = null
 
     fun parseItems(json: String, depth: Int): List<Item> {
         val a = JSONArray(json)

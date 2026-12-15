@@ -11,6 +11,7 @@ pub mod nav;
 pub mod node;
 pub mod outline;
 pub mod query;
+pub mod replace;
 pub mod search;
 pub mod validate;
 pub mod edit;
