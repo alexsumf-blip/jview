@@ -20,6 +20,7 @@ pub mod infer;
 pub mod watch;
 pub mod stats;
 pub mod table;
+pub mod transform;
 pub mod xml;
 pub mod xsd;
 

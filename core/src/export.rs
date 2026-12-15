@@ -17,6 +17,8 @@ pub enum ExportMode {
     Minify,
     /// Байты как в файле.
     AsIs,
+    /// В другой формат: YAML, XML (из JSON) или JSON (из XML).
+    Convert(crate::transform::Target),
 }
 
 impl ExportMode {
@@ -24,6 +26,9 @@ impl ExportMode {
         match c {
             1 => ExportMode::Minify,
             2 => ExportMode::AsIs,
+            3 => ExportMode::Convert(crate::transform::Target::Yaml),
+            4 => ExportMode::Convert(crate::transform::Target::Xml),
+            5 => ExportMode::Convert(crate::transform::Target::Json),
             _ => ExportMode::Pretty,
         }
     }
@@ -69,6 +74,7 @@ fn write_value(v: &View, raw: &[u8], mode: ExportMode, out: &mut dyn Sink) -> bo
             }
             ExportMode::Pretty => crate::xml::pretty_to(raw, INDENT, true, out),
             ExportMode::Minify => crate::xml::pretty_to(raw, "", false, out),
+            ExportMode::Convert(_) => unreachable!(),
         };
     }
     match mode {
@@ -84,6 +90,7 @@ fn write_value(v: &View, raw: &[u8], mode: ExportMode, out: &mut dyn Sink) -> bo
         }
         ExportMode::Pretty => format::pretty_to(raw, INDENT, out),
         ExportMode::Minify => format::minify_to(raw, out),
+        ExportMode::Convert(_) => unreachable!(),
     }
 }
 
@@ -144,6 +151,9 @@ fn write_range(v: &View, c: &ContainerInfo, from: u64, to: u64, mode: ExportMode
 /// Сохранить весь документ. Ok(true) — готово, Ok(false) — отменено.
 /// Для NDJSON каждое значение остаётся на своей строке (и при форматировании).
 pub fn export_document(v: &View, mode: ExportMode, w: &mut dyn Write, progress: &mut dyn FnMut(u64, u64) -> bool) -> std::io::Result<bool> {
+    if let ExportMode::Convert(t) = mode {
+        return crate::transform::convert(v, None, t, w, progress);
+    }
     let lim = v.idx.limit as usize;
     let mut s = WriteSink::new(w, lim as u64, progress);
     if mode == ExportMode::AsIs || v.idx.xml {
@@ -160,6 +170,9 @@ pub fn export_document(v: &View, mode: ExportMode, w: &mut dyn Write, progress: 
 
 /// Сохранить узел дерева (значение или диапазон). Ok(true) — готово, Ok(false) — отменено.
 pub fn export_node(v: &View, n: &Node, mode: ExportMode, w: &mut dyn Write, progress: &mut dyn FnMut(u64, u64) -> bool) -> std::io::Result<bool> {
+    if let ExportMode::Convert(t) = mode {
+        return crate::transform::convert(v, Some(n), t, w, progress);
+    }
     match n {
         Node::Value { child, .. } => {
             let raw = v.raw(child.value);
@@ -210,6 +223,7 @@ pub fn suggested_name(source: &str, mode: ExportMode, xml: bool) -> String {
         ExportMode::Pretty => ".pretty",
         ExportMode::Minify => ".min",
         ExportMode::AsIs => ".part",
+        ExportMode::Convert(t) => return format!("{stem}{}", t.ext()),
     };
     format!("{stem}{tag}{ext}")
 }

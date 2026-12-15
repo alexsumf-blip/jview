@@ -122,6 +122,7 @@
     <string name="save_pretty">С отступами</string>
     <string name="save_min">Сжатый (без пробелов)</string>
     <string name="save_asis">Как в файле</string>
+    <string name="save_convert">Преобразовать в %1$s</string>
     <string name="saving">Сохранение… %1$d%%</string>
     <string name="saved">Сохранено: %1$s</string>
     <string name="save_failed">Не удалось сохранить: %1$s</string>
