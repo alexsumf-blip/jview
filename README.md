@@ -5,6 +5,8 @@
 и почти не занимают памяти. Программа для Windows — один exe примерно на 2 МБ
 без установки, приложение для Android — около 3 МБ.
 
+Сайт программы: **[diy-app.org/jview](https://diy-app.org/jview)**
+
 ## Как это выглядит
 
 **Windows**
@@ -26,7 +28,9 @@
 
 ## Скачать готовую программу
 
-**Проще всего — страница [Releases](https://github.com/alexsumf-blip/jview/releases):**
+Скачать можно на сайте **[diy-app.org/jview](https://diy-app.org/jview)**.
+
+**Или на странице [Releases](https://github.com/alexsumf-blip/jview/releases):**
 там лежат готовые `JView-…-windows.exe` (Windows 7–11), `JView-…-android.apk`
 и консольная утилита. Скачиваются без входа в GitHub и не удаляются.
 
