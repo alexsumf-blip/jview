@@ -14,6 +14,8 @@ pub enum Source {
     Json5,
     Yaml,
     Toml,
+    /// Таблица CSV / TSV: массив объектов, ключи — из первой строки.
+    Csv,
 }
 
 impl Source {
@@ -22,6 +24,7 @@ impl Source {
             Source::Json5 => "JSON5",
             Source::Yaml => "YAML",
             Source::Toml => "TOML",
+            Source::Csv => "CSV",
         }
     }
 }
@@ -35,6 +38,7 @@ pub fn detect_by_name(name: &str) -> Option<Source> {
         "yaml" | "yml" => Some(Source::Yaml),
         "toml" => Some(Source::Toml),
         "json5" | "jsonc" => Some(Source::Json5),
+        "csv" | "tsv" => Some(Source::Csv),
         _ => None,
     }
 }
@@ -85,6 +89,7 @@ fn err_at(data: &[u8], pos: usize, msg: &str) -> String {
 pub fn to_json(src: Source, data: &[u8], out: &mut dyn Write, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<bool, String> {
     match src {
         Source::Json5 => json5_to_json(data, out, progress),
+        Source::Csv => csv_to_json(data, out, progress),
         Source::Yaml => {
             let text = std::str::from_utf8(data).map_err(|e| e.to_string())?;
             let docs = yaml_rust2::YamlLoader::load_from_str(text).map_err(|e| {
@@ -490,4 +495,168 @@ fn json5_number(t: &str) -> Option<String> {
     let s = format!("{int}{}", &s[int_end..]);
     serde_json::from_str::<serde_json::Value>(&s).ok()?;
     Some(format!("{sign}{s}"))
+}
+
+// ---------- CSV → JSON ----------
+
+/// Разделитель по первой строке (вне кавычек): `,` `;` `\t` или `|`.
+/// Строка Excel «sep=;» в начале задаёт его явно.
+fn csv_separator(d: &[u8]) -> (u8, usize) {
+    if d.len() >= 5 && d[..4].eq_ignore_ascii_case(b"sep=") {
+        let skip = memchr::memchr(b'\n', d).map_or(d.len(), |k| k + 1);
+        return (d[4], skip);
+    }
+    let mut counts = [0usize; 4];
+    let seps = [b',', b';', b'\t', b'|'];
+    let mut q = false;
+    for &b in d.iter().take(64 << 10) {
+        match b {
+            b'"' => q = !q,
+            b'\n' if !q => break,
+            _ if !q => {
+                if let Some(k) = seps.iter().position(|&s| s == b) {
+                    counts[k] += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let best = (0..4).max_by_key(|&k| (counts[k], usize::from(k == 0))).unwrap();
+    (seps[best], 0)
+}
+
+/// Читает одну запись CSV с позиции `i`: (поля, позиция следующей записи).
+fn csv_record(d: &[u8], mut i: usize, sep: u8, fields: &mut Vec<String>) -> usize {
+    fields.clear();
+    let n = d.len();
+    let mut cur: Vec<u8> = Vec::new();
+    loop {
+        if i < n && d[i] == b'"' {
+            // поле в кавычках: "" внутри — одна кавычка
+            i += 1;
+            loop {
+                match memchr::memchr(b'"', &d[i..]) {
+                    None => {
+                        cur.extend_from_slice(&d[i..]);
+                        i = n;
+                        break;
+                    }
+                    Some(k) => {
+                        cur.extend_from_slice(&d[i..i + k]);
+                        i += k + 1;
+                        if i < n && d[i] == b'"' {
+                            cur.push(b'"');
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            // мусор между закрывающей кавычкой и разделителем — добавляем как есть
+            while i < n && d[i] != sep && d[i] != b'\n' && d[i] != b'\r' {
+                cur.push(d[i]);
+                i += 1;
+            }
+        } else {
+            while i < n && d[i] != sep && d[i] != b'\n' && d[i] != b'\r' {
+                cur.push(d[i]);
+                i += 1;
+            }
+        }
+        fields.push(String::from_utf8_lossy(&cur).into_owned());
+        cur.clear();
+        if i < n && d[i] == sep {
+            i += 1;
+            continue;
+        }
+        // конец строки
+        if i < n && d[i] == b'\r' {
+            i += 1;
+        }
+        if i < n && d[i] == b'\n' {
+            i += 1;
+        }
+        return i;
+    }
+}
+
+/// Число в записи JSON без потерь (без ведущих нулей, не слишком длинное) — числом.
+fn csv_number(s: &str) -> bool {
+    let t = s.strip_prefix('-').unwrap_or(s);
+    if t.is_empty() || t.len() > 17 || !t.as_bytes()[0].is_ascii_digit() {
+        return false;
+    }
+    if t.len() > 1 && t.starts_with('0') && t.as_bytes()[1] != b'.' {
+        return false; // «007», индексы, телефоны — строкой
+    }
+    serde_json::from_str::<serde_json::Number>(s).is_ok() && !s.ends_with('.')
+}
+
+/// CSV / TSV в массив объектов JSON (по объекту на строку). Ключи — первая строка
+/// (пустые — «column N», повторы — «имя_2»), числа — числами, остальное — строками.
+pub fn csv_to_json(d: &[u8], out: &mut dyn Write, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<bool, String> {
+    let io = |e: std::io::Error| e.to_string();
+    let mut w = std::io::BufWriter::with_capacity(1 << 20, out);
+    let (sep, mut i) = csv_separator(d);
+    let total = d.len() as u64;
+    let mut fields = Vec::new();
+    i = csv_record(d, i, sep, &mut fields);
+    let mut headers: Vec<String> = Vec::new();
+    for (k, h) in fields.iter().enumerate() {
+        let mut name = h.trim().to_string();
+        if name.is_empty() {
+            name = format!("column {}", k + 1);
+        }
+        let base = name.clone();
+        let mut n = 2;
+        while headers.contains(&name) {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        headers.push(name);
+    }
+    let keys: Vec<String> = headers.iter().map(|h| serde_json::to_string(h).unwrap()).collect();
+    w.write_all(b"[").map_err(io)?;
+    let mut first = true;
+    let mut next_report = 4 << 20;
+    while i < d.len() {
+        if i >= next_report {
+            next_report = i + (4 << 20);
+            if !progress(i as u64, total) {
+                return Ok(false);
+            }
+        }
+        i = csv_record(d, i, sep, &mut fields);
+        if fields.len() == 1 && fields[0].is_empty() {
+            continue; // пустая строка
+        }
+        w.write_all(if first { b"\n  {" } else { b",\n  {" }).map_err(io)?;
+        first = false;
+        for (k, f) in fields.iter().enumerate() {
+            if k > 0 {
+                w.write_all(b", ").map_err(io)?;
+            }
+            let extra;
+            let key = match keys.get(k) {
+                Some(key) => key.as_str(),
+                None => {
+                    extra = serde_json::to_string(&format!("column {}", k + 1)).unwrap();
+                    &extra
+                }
+            };
+            w.write_all(key.as_bytes()).map_err(io)?;
+            w.write_all(b": ").map_err(io)?;
+            if csv_number(f) {
+                w.write_all(f.as_bytes()).map_err(io)?;
+            } else {
+                w.write_all(serde_json::to_string(f).unwrap().as_bytes()).map_err(io)?;
+            }
+        }
+        w.write_all(b"}").map_err(io)?;
+    }
+    w.write_all(if first { b"]\n" } else { b"\n]\n" }).map_err(io)?;
+    w.flush().map_err(io)?;
+    progress(total, total);
+    Ok(true)
 }

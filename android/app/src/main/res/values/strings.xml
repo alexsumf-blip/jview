@@ -122,6 +122,7 @@
     <string name="save_pretty">Pretty (indented)</string>
     <string name="save_min">Minified (no spaces)</string>
     <string name="save_asis">As in the file</string>
+    <string name="save_convert">Convert to %1$s</string>
     <string name="saving">Saving… %1$d%%</string>
     <string name="saved">Saved: %1$s</string>
     <string name="save_failed">Could not save: %1$s</string>

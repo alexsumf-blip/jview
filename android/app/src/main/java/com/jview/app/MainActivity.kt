@@ -1563,10 +1563,15 @@ class MainActivity : Activity() {
             toast(getString(R.string.save_busy))
             return
         }
-        val names = arrayOf(getString(R.string.save_pretty), getString(R.string.save_min), getString(R.string.save_asis))
+        val xmlDoc = S.format == "XML"
+        // конвертация: из JSON — в YAML и XML (коды 3, 4), из XML — в JSON и YAML (5, 3)
+        val conv = if (xmlDoc) listOf(5 to "JSON", 3 to "YAML") else listOf(3 to "YAML", 4 to "XML")
+        val names = arrayOf(getString(R.string.save_pretty), getString(R.string.save_min), getString(R.string.save_asis)) +
+            conv.map { getString(R.string.save_convert, it.second) }
         AlertDialog.Builder(this)
             .setTitle(if (node == null) R.string.save_title else R.string.save_node_title)
-            .setItems(names) { _, mode ->
+            .setItems(names) { _, pick ->
+                val mode = if (pick < 3) pick else conv[pick - 3].first
                 S.saveNode = node
                 S.saveMode = mode
                 val xml = S.format == "XML"
@@ -1574,10 +1579,15 @@ class MainActivity : Activity() {
                     val k = Native.key(S.handle, node).ifEmpty { "node" }.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").take(60)
                     k + if (xml) ".xml" else ".json"
                 }
-                val name = if (node == null) Native.suggestedName(base, mode, xml) else base
+                val name = if (node == null || mode >= 3) Native.suggestedName(base, mode, xml) else base
                 val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = if (xml) "text/xml" else "application/json"
+                    type = when (mode) {
+                        3 -> "application/yaml"
+                        4 -> "text/xml"
+                        5 -> "application/json"
+                        else -> if (xml) "text/xml" else "application/json"
+                    }
                     putExtra(Intent.EXTRA_TITLE, name)
                 }
                 try {

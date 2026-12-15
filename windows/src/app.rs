@@ -1208,7 +1208,11 @@ unsafe fn build_menu(a: &App) {
         popup(file, enc, &tr!("&Кодування", "&Кодировка", "&Encoding"));
         a.menu_enc.set(enc);
         sep(file);
-        add(file, CMD_SAVE_DOC, &tr!("&Зберегти як (форматування / стиснення)…\tCtrl+S", "&Сохранить как (форматирование / сжатие)…\tCtrl+S", "&Save as (pretty / minified)…\tCtrl+S"));
+        add(file, CMD_SAVE_DOC, &tr!(
+                "&Зберегти як (форматування, стиснення, YAML, XML, JSON)…\tCtrl+S",
+                "&Сохранить как (форматирование, сжатие, YAML, XML, JSON)…\tCtrl+S",
+                "&Save as (pretty, minified, YAML, XML, JSON)…\tCtrl+S"
+            ));
         add(file, CMD_SAVE_NODE, &tr!("Зберегти &вибраний вузол…\tCtrl+Shift+S", "Сохранить &выбранный узел…\tCtrl+Shift+S", "Save selected &node…\tCtrl+Shift+S"));
         sep(file);
         let assoc = CreatePopupMenu();
@@ -1717,9 +1721,9 @@ unsafe fn choose_file(a: &App) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 32768];
         let filter: Vec<u16> = tr!(
-            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5\0*.yaml;*.yml;*.toml;*.json5;*.jsonc\0.gz / .zip\0*.gz;*.zip\0Усі файли (*.*)\0*.*\0\0",
-            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5\0*.yaml;*.yml;*.toml;*.json5;*.jsonc\0.gz / .zip\0*.gz;*.zip\0Все файлы (*.*)\0*.*\0\0",
-            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5\0*.yaml;*.yml;*.toml;*.json5;*.jsonc\0.gz / .zip\0*.gz;*.zip\0All files (*.*)\0*.*\0\0"
+            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5 / CSV\0*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv\0.gz / .zip\0*.gz;*.zip\0Усі файли (*.*)\0*.*\0\0",
+            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5 / CSV\0*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv\0.gz / .zip\0*.gz;*.zip\0Все файлы (*.*)\0*.*\0\0",
+            "JSON, XML, YAML, TOML\0*.json;*.jsonl;*.ndjson;*.geojson;*.xml;*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv;*.gz;*.zip\0JSON / NDJSON\0*.json;*.jsonl;*.ndjson;*.geojson\0XML\0*.xml\0YAML / TOML / JSON5 / CSV\0*.yaml;*.yml;*.toml;*.json5;*.jsonc;*.csv;*.tsv\0.gz / .zip\0*.gz;*.zip\0All files (*.*)\0*.*\0\0"
         )
         .encode_utf16()
         .collect();
@@ -2118,10 +2122,12 @@ unsafe fn choose_save_file(a: &App, suggested: &str, xml: bool) -> Option<(PathB
             buf[i] = c;
         }
         let ext = if xml { "*.xml" } else { "*.json;*.jsonl;*.ndjson;*.geojson" };
+        // конвертация: из JSON — в YAML и XML, из XML — в JSON и YAML
+        let (c1, c2) = if xml { ("JSON\0*.json", "YAML\0*.yaml;*.yml") } else { ("YAML\0*.yaml;*.yml", "XML\0*.xml") };
         let filter: Vec<u16> = tr!(
-            "З відступами\0{ext}\0Стиснутий (без пробілів)\0{ext}\0Як у файлі\0{ext}\0\0",
-            "С отступами\0{ext}\0Сжатый (без пробелов)\0{ext}\0Как в файле\0{ext}\0\0",
-            "Pretty (indented)\0{ext}\0Minified\0{ext}\0As in the file\0{ext}\0\0"
+            "З відступами\0{ext}\0Стиснутий (без пробілів)\0{ext}\0Як у файлі\0{ext}\0Перетворити в {c1}\0Перетворити в {c2}\0\0",
+            "С отступами\0{ext}\0Сжатый (без пробелов)\0{ext}\0Как в файле\0{ext}\0Преобразовать в {c1}\0Преобразовать в {c2}\0\0",
+            "Pretty (indented)\0{ext}\0Minified\0{ext}\0As in the file\0{ext}\0Convert to {c1}\0Convert to {c2}\0\0"
         )
         .encode_utf16()
         .collect();
@@ -2136,12 +2142,24 @@ unsafe fn choose_save_file(a: &App, suggested: &str, xml: bool) -> Option<(PathB
         if GetSaveFileNameW(&mut ofn) == 0 {
             return None;
         }
-        let mode = match ofn.nFilterIndex {
-            2 => ExportMode::Minify,
-            3 => ExportMode::AsIs,
+        use jview_core::transform::Target;
+        let mode = match (ofn.nFilterIndex, xml) {
+            (2, _) => ExportMode::Minify,
+            (3, _) => ExportMode::AsIs,
+            (4, false) | (5, true) => ExportMode::Convert(Target::Yaml),
+            (4, true) => ExportMode::Convert(Target::Json),
+            (5, false) => ExportMode::Convert(Target::Xml),
             _ => ExportMode::Pretty,
         };
-        Some((PathBuf::from(from_wide(&buf)), mode))
+        let mut out = PathBuf::from(from_wide(&buf));
+        // при конвертации — расширение нового формата
+        if let ExportMode::Convert(t) = mode {
+            let name = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if Target::from_name(&name) != Some(t) {
+                out.set_extension(&t.ext()[1..]);
+            }
+        }
+        Some((out, mode))
     }
 }
 
