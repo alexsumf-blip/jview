@@ -16,6 +16,10 @@
     <string name="menu_encoding">Encoding…</string>
     <string name="menu_copy_path">Copy path</string>
     <string name="menu_collapse">Collapse all</string>
+    <string name="menu_expand_level">Collapse / expand to level…</string>
+    <string name="level_n">Level %1$d</string>
+    <string name="expanded_level">Expanded to level %1$d</string>
+    <string name="expanded_level_partial">Expanded to level %1$d partially: too many nodes</string>
     <string name="menu_goto_error">Go to error</string>
     <string name="menu_language">Language…</string>
     <string name="menu_theme">Theme…</string>

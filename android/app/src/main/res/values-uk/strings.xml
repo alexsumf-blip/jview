@@ -16,6 +16,10 @@
     <string name="menu_encoding">Кодування…</string>
     <string name="menu_copy_path">Копіювати шлях</string>
     <string name="menu_collapse">Згорнути все</string>
+    <string name="menu_expand_level">Згорнути / розгорнути до рівня…</string>
+    <string name="level_n">Рівень %1$d</string>
+    <string name="expanded_level">Розгорнуто до рівня %1$d</string>
+    <string name="expanded_level_partial">Розгорнуто до рівня %1$d частково: вузлів дуже багато</string>
     <string name="menu_goto_error">Перейти до помилки</string>
     <string name="menu_language">Мова…</string>
     <string name="menu_theme">Тема…</string>
