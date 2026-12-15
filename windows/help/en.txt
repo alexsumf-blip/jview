@@ -1,6 +1,6 @@
 # JView — help
 
-JView shows JSON, NDJSON (JSON Lines) and XML files of any size, up to several gigabytes. The file is never loaded into memory as a whole: it opens in seconds and takes almost no memory.
+JView shows JSON, NDJSON (JSON Lines) and XML, as well as YAML, TOML, JSON5/JSONC, CSV/TSV and web pages (HTML) files of any size, up to several gigabytes. The file is never loaded into memory as a whole: it opens in seconds and takes almost no memory.
 
 # Opening files
 Ctrl+O — open a file. You can also drop files onto the window or pass them on the command line: JView.exe a.json b.xml.
@@ -11,6 +11,18 @@ An empty tab lists recent files: Enter or double-click opens one, Delete removes
 F5 — reopen the file (the selected node is kept). If the file changed on disk, the status bar says so.
 File → Encoding — reopen the file in another encoding (by default it is detected: UTF-8, UTF-16, Windows-1251 and others).
 .gz and .zip archives open like ordinary files; if a ZIP holds several files, JView asks which one to open.
+Ctrl+Shift+O — open a URL: the file is downloaded to a temporary folder and opened in a new tab. If the clipboard holds an address, it is filled in for you.
+Ctrl+V in the tree or in an empty tab — paste from the clipboard: an address is downloaded, text (JSON, XML, YAML…) is opened as a document.
+
+# Other formats
+YAML, TOML, JSON5/JSONC (JSON with comments and trailing commas) and CSV/TSV are converted to JSON and shown as an ordinary tree: search, queries, table, schema validation all work. The file itself is not changed.
+A web page (HTML, from a file or a URL) is shown as its data: every JSON-LD block as a separate branch, Microdata and RDFa markup, Open Graph and Twitter, meta tags and JSON inside scripts (for example __NEXT_DATA__ or window.__INITIAL_STATE__).
+Ctrl+S → «Convert to YAML / XML / JSON» — save in another format: JSON ↔ YAML, XML ↔ JSON, CSV → JSON.
+
+# Errors in the file
+If a JSON file is damaged, JView tries to repair it: missing and extra commas, unclosed brackets and quotes in a truncated file, comments, single quotes, unquoted keys, NaN and undefined. A repaired copy is shown, and the «Errors in the file» window lists where and what was fixed (line, column). The file itself is not changed; save the repaired copy with Ctrl+S.
+If it can't be repaired, the data is shown up to the error, and the window shows the line, column and the text around it marked with ^.
+F8 — the «Errors in the file» window, F4 — go to the error (or the first fix) in the tree.
 
 # Tree and value
 The tree is on the left, the whole selected value on the right (objects and XML elements are indented). Drag the splitters to resize the panes.
@@ -19,12 +31,14 @@ Arrows, Enter, «+»/«−» move around the tree as usual. Right-click a node f
 Ctrl+C — copy the value, Ctrl+Shift+C — copy the path ($.users[5].name or /catalog/book[3]/@id). Edit → Copy key copies just the name.
 View → Wrap lines in value.
 View → Decode \uXXXX in value — show а as ordinary letters.
-Edit → Go to error in file — for a damaged file: jump to where parsing stopped.
+Ctrl+0 — collapse all, Ctrl+1 … Ctrl+9 — expand the tree to level N (View → Collapse / expand to level).
+F4 — go to the error in the file, F8 — where and what was wrong (see «Errors in the file»).
 
 # Search and queries
 Ctrl+F — go to the search box, Enter — search. Check boxes «Match case», «Whole word», «Regex» and the choice «Everywhere / Keys / Values». Esc stops the search.
 Results appear at the bottom; a click expands the tree down to the hit. F3 / Shift+F3 — next and previous match.
 JSONPath / XPath query: pick it in the list next to the search box. Examples: $.users[?(@.age > 30)].name, $..id, $[5] (an NDJSON line), //book[@id='5']/title, //item[price > 10].
+Ctrl+H — replace: a «Replace with» box appears under the search box. The same check boxes apply (with Regex, $1 and ${name} work in the replacement). Keys and string values are replaced (in XML — text, attributes, CDATA); then JView asks whether to write to this file or save a new one.
 
 # Bookmarks and history
 Ctrl+D — add or remove a bookmark on a node (it is shown in bold). The Bookmarks menu lists the file's bookmarks; click one to jump there. Bookmarks are kept between runs.
@@ -33,7 +47,7 @@ Alt+← / Alt+→ or the mouse side buttons — back and forward through visited
 # Table, statistics, saving
 Ctrl+T — table: the selected array of similar objects, NDJSON lines or repeated XML elements. Double-click a row to show it in the tree; «Export to CSV…» saves the table (for Excel with «;» as separator).
 Ctrl+I — file statistics: how many values of each type, depth, frequent keys, heaviest branches and longest arrays.
-Ctrl+S — save the whole file: indented, minified or as in the file (choose in «Save as type»).
+Ctrl+S — save the whole file: indented, minified, as in the file or converted to YAML / XML / JSON (choose in «Save as type»).
 Ctrl+Shift+S — save only the selected node.
 
 # Compare and schemas
@@ -57,11 +71,14 @@ The file is first written to a temporary file next to it and only then replaces 
 View → Language and View → Theme (system, light, dark).
 File → Default app for: open .json, .jsonl, .ndjson, .geojson, .xml in JView; an “Open in JView” item in the Explorer context menu for any file; «Remove JView from Windows…» removes every registration (do it before deleting the program).
 Without a window: JView.exe --register [.xml], JView.exe --context-menu, JView.exe --unregister.
+Help → Check for updates… — find out whether a new version is out and open the download page https://diy-app.org/jview. By default JView checks once a day at startup (Help → Check for updates at startup).
 After a crash the reason is saved to %APPDATA%\JView\crash.txt.
 
 # Keys
 Ctrl+O open · Ctrl+N new tab · Ctrl+W, Ctrl+F4 close tab · Ctrl+Tab, Ctrl+PgDn next tab · Ctrl+Shift+Tab, Ctrl+PgUp previous tab
+Ctrl+Shift+O open URL · Ctrl+V in the tree paste from clipboard
 F5 reopen · Ctrl+L watch file · Ctrl+S save as · Ctrl+Shift+S save node
+Ctrl+H replace · Ctrl+0 collapse all · Ctrl+1…Ctrl+9 expand to level · F4 go to error · F8 errors in the file
 Ctrl+F search · F3 / Shift+F3 next / previous match · Esc stop search
 Ctrl+C copy value · Ctrl+Shift+C copy path
 Ctrl+D bookmark · Alt+← / Alt+→ back / forward
