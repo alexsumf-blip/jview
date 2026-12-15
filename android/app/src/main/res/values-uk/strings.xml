@@ -142,4 +142,20 @@
     <string name="new_tab">Нова вкладка</string>
     <string name="remove_from_recent">Прибрати зі списку</string>
     <string name="tab_busy">Зачекайте: триває відкриття, збереження, пошук або підрахунок</string>
+    <string name="menu_edit_mode">Режим редагування</string>
+    <string name="menu_undo_edit">Скасувати правку</string>
+    <string name="edit_mode_on">Режим редагування увімкнено: натисніть на значення, щоб змінити його</string>
+    <string name="edit_mode_off">Режим редагування вимкнено</string>
+    <string name="edit_write">Записати</string>
+    <string name="edit_more">Ще…</string>
+    <string name="edit_rename">Перейменувати</string>
+    <string name="edit_delete">Видалити</string>
+    <string name="edit_delete_confirm">Видалити %1$s з файлу?</string>
+    <string name="edit_nothing">Нічого не змінилося</string>
+    <string name="edit_no_undo">У цьому файлі немає правок для скасування</string>
+    <string name="edit_writing">Запис файлу… %1$d%%</string>
+    <string name="edit_failed">Не вдалося записати правку: %1$s</string>
+    <string name="edit_written">Правку записано</string>
+    <string name="edit_undone">Правку скасовано</string>
+    <string name="edit_no_write_access">Застосунку не можна записувати в цей файл. Відкрито змінену копію: збережіть її через «Зберегти як…» куди потрібно.</string>
 </resources>

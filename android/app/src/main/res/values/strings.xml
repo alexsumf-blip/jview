@@ -142,4 +142,20 @@
     <string name="new_tab">New tab</string>
     <string name="remove_from_recent">Remove from the list</string>
     <string name="tab_busy">Please wait: opening, saving, searching or counting is in progress</string>
+    <string name="menu_edit_mode">Editing mode</string>
+    <string name="menu_undo_edit">Undo edit</string>
+    <string name="edit_mode_on">Editing mode is on: tap a value to change it</string>
+    <string name="edit_mode_off">Editing mode is off</string>
+    <string name="edit_write">Write</string>
+    <string name="edit_more">More…</string>
+    <string name="edit_rename">Rename</string>
+    <string name="edit_delete">Delete</string>
+    <string name="edit_delete_confirm">Delete %1$s from the file?</string>
+    <string name="edit_nothing">Nothing changed</string>
+    <string name="edit_no_undo">No edits to undo in this file</string>
+    <string name="edit_writing">Writing the file… %1$d%%</string>
+    <string name="edit_failed">Could not write the edit: %1$s</string>
+    <string name="edit_written">Edit written</string>
+    <string name="edit_undone">Edit undone</string>
+    <string name="edit_no_write_access">The app may not write to this file. The edited copy is open: save it with «Save as…» where you need it.</string>
 </resources>

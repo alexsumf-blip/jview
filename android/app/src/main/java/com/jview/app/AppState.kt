@@ -102,6 +102,10 @@ object AppState {
 
     var statsRunning = false
 
+    /** Режим редактирования (по умолчанию выключен) и отмена правок: (адрес файла, обратная правка). */
+    var editing = false
+    val undo = ArrayList<Pair<String, ByteArray>>()
+
     /** История переходов (смещения узлов), как в браузере. */
     val history = ArrayList<Long>()
     var historyPos = -1

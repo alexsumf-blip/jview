@@ -89,4 +89,10 @@ object Native {
     @JvmStatic external fun tableRowOffset(h: Long, i: Long): Long
     /** CSV в fd (владение переходит к ядру). sep — код разделителя. 0 — готово, 1 — отменено. */
     @JvmStatic external fun tableCsv(h: Long, fd: Int, sep: Int, bom: Boolean, listener: Progress?): Int
+
+    // правка
+    @JvmStatic external fun editCheck(h: Long): String?
+    @JvmStatic external fun editBegin(h: Long, node: LongArray): String
+    @JvmStatic external fun editMake(h: Long, node: LongArray, op: Int, text: String, raw: Boolean): ByteArray?
+    @JvmStatic external fun editWrite(h: Long, patch: ByteArray, fd: Int, listener: Progress?): ByteArray?
 }

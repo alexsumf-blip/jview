@@ -13,6 +13,7 @@ pub mod outline;
 pub mod query;
 pub mod search;
 pub mod validate;
+pub mod edit;
 pub mod watch;
 pub mod stats;
 pub mod table;
@@ -293,6 +294,11 @@ impl Document {
     /// Текст документа в UTF-8 (без BOM).
     pub fn data(&self) -> &[u8] {
         &self.storage.bytes()[self.base..]
+    }
+
+    /// Байты файла перед текстом (BOM). Для правки на месте.
+    pub fn head(&self) -> &[u8] {
+        &self.storage.bytes()[..self.base]
     }
 
     pub fn view(&self) -> View<'_> {
