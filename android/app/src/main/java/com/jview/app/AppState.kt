@@ -14,6 +14,36 @@ class Item(val node: LongArray, val label: String, val hasKids: Boolean, val dep
     val offset: Long get() = if (node.isNotEmpty() && node[0] == 0L && node.size >= 8) node[4] else -1L
 }
 
+/** Вкладка: снимок состояния документа. Состояние текущей вкладки живёт в полях AppState. */
+class Tab {
+    var handle = 0L
+    var uri: Uri? = null
+    var name = ""
+    var encoding: String? = null
+    var zipEntry: String? = null
+    var watch = false
+    var watchable = false
+    var size = 0L
+    var encodingName = ""
+    var packed: String? = null
+    var format = "JSON"
+    var multi = false
+    var error: String? = null
+    var errorOffset = -1L
+    val roots = ArrayList<Item>()
+    val visible = ArrayList<Item>()
+    var selected: Item? = null
+    val history = ArrayList<Long>()
+    var historyPos = -1
+    val marks = HashSet<Long>()
+    var diffCount = -1
+    var problemCount = -1
+    var hitCount = 0
+    var hitSelected = -1
+    var hitsTitle = ""
+    var hitsVisible = false
+}
+
 /**
  * Состояние, которое живёт столько же, сколько процесс:
  * переживает пересоздание экрана (например, смену темы).
@@ -153,4 +183,55 @@ object AppState {
         visible.clear()
         selected = null
     }
+
+    // ---------------- вкладки ----------------
+
+    val tabs = arrayListOf(Tab())
+    var curTab = 0
+
+    /** Сложить состояние текущего документа во вкладку. */
+    fun stash() {
+        val t = tabs[curTab]
+        t.handle = handle; t.uri = uri; t.name = name; t.encoding = encoding; t.zipEntry = zipEntry
+        t.watch = watch; t.watchable = watchable; t.size = size; t.encodingName = encodingName
+        t.packed = packed; t.format = format; t.multi = multi; t.error = error; t.errorOffset = errorOffset
+        t.roots.clear(); t.roots.addAll(roots)
+        t.visible.clear(); t.visible.addAll(visible)
+        t.selected = selected
+        t.history.clear(); t.history.addAll(history); t.historyPos = historyPos
+        t.marks.clear(); t.marks.addAll(marks)
+        t.diffCount = diffCount; t.problemCount = problemCount; t.hitCount = hitCount; t.hitSelected = hitSelected
+        t.hitsTitle = hitsTitle; t.hitsVisible = hitsVisible
+    }
+
+    /** Сделать вкладку i текущей: развернуть её снимок в поля. */
+    fun restore(i: Int) {
+        curTab = i
+        val t = tabs[i]
+        handle = t.handle; uri = t.uri; name = t.name; encoding = t.encoding; zipEntry = t.zipEntry
+        watch = t.watch; watchable = t.watchable; size = t.size; encodingName = t.encodingName
+        packed = t.packed; format = t.format; multi = t.multi; error = t.error; errorOffset = t.errorOffset
+        clearTree()
+        roots.addAll(t.roots); visible.addAll(t.visible); selected = t.selected
+        history.clear(); history.addAll(t.history); historyPos = t.historyPos
+        marks.clear(); marks.addAll(t.marks)
+        diffCount = t.diffCount; problemCount = t.problemCount; hitCount = t.hitCount; hitSelected = t.hitSelected
+        hitsTitle = t.hitsTitle; hitsVisible = t.hitsVisible
+        // снимок больше не нужен (живое состояние — в полях)
+        t.roots.clear(); t.visible.clear(); t.selected = null; t.history.clear(); t.marks.clear()
+    }
+
+    /** Пустой документ (новая вкладка). Дескриптор не закрывает. */
+    fun resetDoc() {
+        handle = 0L; uri = null; name = ""; encoding = null; zipEntry = null
+        watch = false; watchable = false; size = 0L; encodingName = ""; packed = null
+        format = "JSON"; multi = false; error = null; errorOffset = -1L
+        clearTree(); clearHistory(); marks.clear()
+        diffCount = -1; problemCount = -1; hitCount = 0; hitSelected = -1; hitsTitle = ""; hitsVisible = false
+    }
+
+    /** Имя вкладки i для полосы вкладок. */
+    fun tabName(i: Int): String = if (i == curTab) name else tabs[i].name
+
+    fun tabUri(i: Int): Uri? = if (i == curTab) uri?.takeIf { handle != 0L } else tabs[i].uri?.takeIf { tabs[i].handle != 0L }
 }

@@ -2,6 +2,8 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@+id/action_search" android:title="@string/menu_search" android:showAsAction="always" />
     <item android:id="@+id/action_open" android:title="@string/menu_open" android:showAsAction="ifRoom" />
+    <item android:id="@+id/action_new_tab" android:title="@string/menu_new_tab" android:showAsAction="never" />
+    <item android:id="@+id/action_close_tab" android:title="@string/menu_close_tab" android:showAsAction="never" />
     <item android:id="@+id/action_recent" android:title="@string/recent_files" android:showAsAction="never" />
     <item android:id="@+id/action_save" android:title="@string/menu_save" android:showAsAction="never" />
     <item android:id="@+id/action_save_node" android:title="@string/menu_save_node" android:showAsAction="never" />
