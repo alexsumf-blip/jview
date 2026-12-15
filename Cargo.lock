@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "jview-android"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "jni",
  "jview-core",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "jview-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "jview-win"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "embed-resource",
  "jview-core",
