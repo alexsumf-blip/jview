@@ -34,9 +34,19 @@ pub(super) fn help_text(lang: Lang) -> String {
 
 /// Показать справку (если окно уже открыто — вывести его вперёд).
 pub(super) unsafe fn show_help(a: &App) {
+    unsafe { show_text(a, &tr!("Довідка JView", "Справка JView", "JView help"), &help_text(i18n::lang()), false) }
+}
+
+/// Окно с текстом (справка, место ошибки, список исправлений): одно на всех;
+/// если уже открыто — текст заменяется. `mono` — моноширинный шрифт.
+pub(super) unsafe fn show_text(a: &App, title: &str, body: &str, mono: bool) {
     unsafe {
-        let (old, _) = HW.with(|h| h.get());
+        let (old, old_edit) = HW.with(|h| h.get());
+        let font = if mono { a.mono.get() } else { a.font.get() };
         if !old.is_null() && IsWindow(old) != 0 {
+            set_text(old, title);
+            send(old_edit, WM_SETFONT, font as usize, 1);
+            set_text(old_edit, &body.replace("\r\n", "\n").replace('\n', "\r\n"));
             ShowWindow(old, SW_RESTORE);
             SetForegroundWindow(old);
             return;
@@ -61,7 +71,7 @@ pub(super) unsafe fn show_help(a: &App) {
             };
             RegisterClassExW(&wc);
         });
-        let caption = wide(&tr!("Довідка JView", "Справка JView", "JView help"));
+        let caption = wide(title);
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
@@ -76,7 +86,7 @@ pub(super) unsafe fn show_help(a: &App) {
             hinst,
             std::ptr::null(),
         );
-        let text = wide(&help_text(i18n::lang()));
+        let text = wide(&body.replace("\r\n", "\n").replace('\n', "\r\n"));
         let edit = CreateWindowExW(
             0,
             WC_EDITW,
@@ -91,7 +101,7 @@ pub(super) unsafe fn show_help(a: &App) {
             hinst,
             std::ptr::null(),
         );
-        send(edit, WM_SETFONT, a.font.get() as usize, 1);
+        send(edit, WM_SETFONT, font as usize, 1);
         let m = a.s(10) as usize;
         send(edit, EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize, ((m << 16) | m) as isize);
         if a.dark.get() {

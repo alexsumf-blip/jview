@@ -42,7 +42,7 @@
     <string name="level_n">Рівень %1$d</string>
     <string name="expanded_level">Розгорнуто до рівня %1$d</string>
     <string name="expanded_level_partial">Розгорнуто до рівня %1$d частково: вузлів дуже багато</string>
-    <string name="menu_goto_error">Перейти до помилки</string>
+    <string name="menu_goto_error">Помилки у файлі: де і що виправлено</string>
     <string name="menu_language">Мова…</string>
     <string name="menu_theme">Тема…</string>
     <string name="menu_decode_unicode">Розкодовувати \\uXXXX у значенні</string>
@@ -121,6 +121,9 @@
     <string name="watch_unavailable">Файл отримано як копію, стежити за змінами не можна</string>
     <string name="phase_unpack">Розпакування</string>
     <string name="phase_convert">Перетворення в JSON</string>
+    <string name="phase_repair">Виправлення помилок</string>
+    <string name="repaired_text">%1$s\n\nУ файлі були помилки, JView їх виправив (%2$d):\n\n%3$s\nСам файл не змінено. Показано виправлену копію; зберегти її можна через «Зберегти як».</string>
+    <string name="error_text">%1$s\n\nПомилка в рядку %2$d, позиції %3$d (байт %4$d):\n%5$s\n\n%6$s\nВиправити автоматично не вдалося. Дані показано до місця помилки.</string>
     <string name="choose_in_archive">Який файл відкрити з архіву?</string>
     <string name="menu_table">Таблиця і CSV…</string>
     <string name="table_title">Таблиця</string>

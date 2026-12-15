@@ -30,6 +30,10 @@ class Tab {
     var multi = false
     var error: String? = null
     var errorOffset = -1L
+    /** Текст «Ошибки в файле»: что исправлено или где ошибка. */
+    var fileErrors: String? = null
+    /** Где первое исправление (в показанном тексте), -1 — не было. */
+    var repairAt = -1L
     val roots = ArrayList<Item>()
     val visible = ArrayList<Item>()
     var selected: Item? = null
@@ -90,6 +94,10 @@ object AppState {
     var multi = false
     var error: String? = null
     var errorOffset = -1L
+    /** Текст «Ошибки в файле»: что исправлено или где ошибка. */
+    var fileErrors: String? = null
+    /** Где первое исправление (в показанном тексте), -1 — не было. */
+    var repairAt = -1L
 
     val roots = ArrayList<Item>()
     val visible = ArrayList<Item>()
@@ -244,6 +252,7 @@ object AppState {
         t.handle = handle; t.uri = uri; t.name = name; t.encoding = encoding; t.zipEntry = zipEntry
         t.watch = watch; t.watchable = watchable; t.size = size; t.encodingName = encodingName
         t.packed = packed; t.format = format; t.multi = multi; t.error = error; t.errorOffset = errorOffset
+        t.fileErrors = fileErrors; t.repairAt = repairAt
         t.roots.clear(); t.roots.addAll(roots)
         t.visible.clear(); t.visible.addAll(visible)
         t.selected = selected
@@ -260,6 +269,7 @@ object AppState {
         handle = t.handle; uri = t.uri; name = t.name; encoding = t.encoding; zipEntry = t.zipEntry
         watch = t.watch; watchable = t.watchable; size = t.size; encodingName = t.encodingName
         packed = t.packed; format = t.format; multi = t.multi; error = t.error; errorOffset = t.errorOffset
+        fileErrors = t.fileErrors; repairAt = t.repairAt
         clearTree()
         roots.addAll(t.roots); visible.addAll(t.visible); selected = t.selected
         history.clear(); history.addAll(t.history); historyPos = t.historyPos
@@ -274,7 +284,7 @@ object AppState {
     fun resetDoc() {
         handle = 0L; uri = null; name = ""; encoding = null; zipEntry = null
         watch = false; watchable = false; size = 0L; encodingName = ""; packed = null
-        format = "JSON"; multi = false; error = null; errorOffset = -1L
+        format = "JSON"; multi = false; error = null; errorOffset = -1L; fileErrors = null; repairAt = -1L
         clearTree(); clearHistory(); marks.clear()
         diffCount = -1; problemCount = -1; hitCount = 0; hitSelected = -1; hitsTitle = ""; hitsVisible = false
     }

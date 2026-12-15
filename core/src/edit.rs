@@ -88,6 +88,13 @@ pub fn check_document(doc: &Document) -> Result<(), String> {
             "The {f} file is shown as JSON, so it can't be edited here. Save it as JSON (Ctrl+S) and open the copy."
         ));
     }
+    if !doc.repairs.is_empty() {
+        return Err(tr!(
+            "У файлі були помилки, тож показано виправлену копію — правити її тут не можна. Збережіть її (Ctrl+S) і відкрийте.",
+            "В файле были ошибки, поэтому показана исправленная копия — править её здесь нельзя. Сохраните её (Ctrl+S) и откройте.",
+            "The file had errors, so a repaired copy is shown — it can't be edited here. Save it (Ctrl+S) and open it."
+        ));
+    }
     if doc.packed.is_some() {
         return Err(tr!(
             "Архів не можна правити. Збережіть файл (Ctrl+S) і відкрийте копію.",
