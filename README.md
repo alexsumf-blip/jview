@@ -1,7 +1,7 @@
 # JView — просмотрщик огромных файлов JSON и XML
 
 Лёгкий просмотрщик **JSON, NDJSON и XML** (а также YAML, TOML, JSON5/JSONC, CSV
-и данных со страниц сайтов) для **Windows (7–11)** и **Android**:
+и данных со страниц сайтов) для **Windows (7–11)**, **macOS** и **Android**:
 дерево, поиск с заменой, конвертация форматов, исправление битых файлов, любые
 кодировки; файлы в несколько гигабайт открываются за секунды и почти не занимают памяти. Программа для Windows — один exe примерно на 2 МБ
 без установки, приложение для Android — около 3 МБ.
@@ -350,6 +350,7 @@
 core/      ядро на Rust: индекс, узлы, поиск, кодировки (+ консольная утилита jview-cli)
 windows/   окно Win32 (JView.exe)
 android/   приложение на Kotlin (android/app) и JNI-мост к ядру (android/rust)
+macos/     приложение для macOS на Rust + AppKit (JView.app, universal)
 ```
 
 ## XML
@@ -493,6 +494,16 @@ cargo +nightly build --release -p jview-win -Z build-std=std,panic_abort --targe
 ```
 Результат: `target/x86_64-win7-windows-msvc/release/JView.exe`. Он работает
 и на Windows 10/11, так что в итоге можно выпускать один exe.
+
+### Сборка под macOS
+
+На Mac (нужны Xcode Command Line Tools и Rust), из корня репозитория:
+```
+./macos/build.sh
+```
+Получится `target/macos/JView.app` — universal (Apple Silicon + Intel, macOS 10.15+),
+с иконкой, а также `JView-v…-macos.zip` и `.dmg`. Подробности, подпись
+и первый запуск — в [macos/README.md](macos/README.md).
 
 ## Скорость (2 ядра, Linux)
 

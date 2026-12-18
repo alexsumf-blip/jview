@@ -134,6 +134,19 @@ def vector_mono():
 """
 
 
+def make_macos():
+    """macOS: .icns для JView.app. По правилам Apple знак занимает 824 из 1024
+    точек (поля по 100), каждый размер нарисован отдельно."""
+    out = os.path.join(ROOT, "macos", "assets")
+    os.makedirs(out, exist_ok=True)
+    margin = 100 / 1024
+    big = render(1024, "full", margin=margin)
+    big.save(os.path.join(out, "AppIcon.png"))
+    sizes = [16, 32, 64, 128, 256, 512]
+    big.save(os.path.join(out, "JView.icns"), format="ICNS",
+             append_images=[render(s, "full", margin=margin) for s in sizes])
+
+
 def main():
     # ---- Windows: .ico со всеми размерами, каждый нарисован отдельно ----
     sizes = [256, 128, 64, 48, 32, 24, 16]
@@ -166,6 +179,8 @@ def main():
         os.makedirs(os.path.join(res, folder), exist_ok=True)
         with open(os.path.join(res, folder, "ic_launcher.xml"), "w") as fh:
             fh.write(adaptive.format(mono=mono))
+
+    make_macos()
 
     # ---- превью ----
     if len(sys.argv) > 1:
