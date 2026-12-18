@@ -863,6 +863,23 @@ impl Viewer {
         }
     }
 
+    /// Скачать файл по адресу и открыть его в этом окне.
+    pub fn download(&self, url: String) {
+        let title = tr!("Завантаження…", "Загрузка…", "Downloading…");
+        let started = self.start_job(
+            title,
+            move |progress| (download(&url, progress), url),
+            |v, (r, url): (Result<Option<PathBuf>, String>, String)| match r {
+                Ok(Some(path)) => v.load(path, String::new(), String::new()),
+                Ok(None) => {}
+                Err(e) => alert(v.mtm(), &tr!("Не вдалося завантажити", "Не удалось загрузить", "Could not download"), &format!("{url}\n\n{e}"), true),
+            },
+        );
+        if !started {
+            alert(self.mtm(), &tr!("Зачекайте", "Подождите", "Please wait"), &tr!("Попередня операція ще триває.", "Предыдущая операция ещё идёт.", "The previous operation is still running."), false);
+        }
+    }
+
     fn loaded(&self, path: PathBuf, encoding: String, zip_entry: String, r: Loaded) {
         let mtm = self.mtm();
         let doc = match r {
@@ -1253,4 +1270,74 @@ fn choose_entry(mtm: MainThreadMarker, list: &[String]) -> Option<String> {
         return None;
     }
     list.get(popup.indexOfSelectedItem().max(0) as usize).cloned()
+}
+
+/// Временная папка JView (загрузки, текст из буфера обмена).
+pub fn temp_dir(sub: &str) -> PathBuf {
+    std::env::temp_dir().join("JView").join(sub)
+}
+
+/// Скачать `url` системным curl во временную папку. Ok(None) — отменено.
+fn download(url: &str, progress: &mut dyn FnMut(&str, u64, u64) -> bool) -> Result<Option<PathBuf>, String> {
+    use std::process::{Command, Stdio};
+    let dir = temp_dir("downloads");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let part = dir.join(format!("download-{stamp}.part"));
+    let headers = dir.join(format!("download-{stamp}.headers"));
+    let mut child = Command::new("/usr/bin/curl")
+        .args(["-fsSL", "--compressed", "--connect-timeout", "30", "-A"])
+        .arg(format!("JView/{}", jview_core::version()))
+        .arg("-D")
+        .arg(&headers)
+        .arg("-o")
+        .arg(&part)
+        .arg("--")
+        .arg(url.trim())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break st;
+        }
+        let got = std::fs::metadata(&part).map_or(0, |m| m.len());
+        let size = outline::human_size(got);
+        if !progress(&tr!("Завантаження… {size}", "Загрузка… {size}", "Downloading… {size}"), 0, 0) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&headers);
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let mut err = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = std::io::Read::read_to_string(&mut e, &mut err);
+    }
+    let head_text = std::fs::read_to_string(&headers).unwrap_or_default();
+    let _ = std::fs::remove_file(&headers);
+    if !status.success() {
+        let _ = std::fs::remove_file(&part);
+        let msg = err.trim().trim_start_matches("curl: ").to_string();
+        return Err(if msg.is_empty() { format!("curl: {status}") } else { msg });
+    }
+    // тип содержимого — из последнего ответа (после перенаправлений)
+    let content_type = head_text
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.trim().to_string())
+        .last();
+    let mut head = vec![0u8; 4096];
+    let n = std::fs::File::open(&part).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+    head.truncate(n);
+    let name = jview_core::fetch::file_name_for_url(url.trim(), content_type.as_deref(), &head);
+    let sub = dir.join(format!("{stamp}"));
+    std::fs::create_dir_all(&sub).map_err(|e| e.to_string())?;
+    let dest = sub.join(name);
+    std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+    Ok(Some(dest))
 }

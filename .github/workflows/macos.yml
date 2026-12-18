@@ -38,17 +38,28 @@ jobs:
       - name: Запуск и снимки окна
         run: |
           mkdir -p shots
-          for f in sample.json sample.xml; do
-            JVIEW_DEBUG=1 target/macos/JView.app/Contents/MacOS/JView "$PWD/$f" > "shots/$f.log" 2>&1 &
-            PID=$!
+          APP="$PWD/target/macos/JView.app"
+          shot() { # имя, файл
             sleep 8
-            screencapture -x "shots/$f.png" || true
-            kill $PID || true
+            screencapture -x "shots/$1.png" || true
+            pkill -x JView || true
             sleep 1
-            echo "---- $f"
-            cat "shots/$f.log"
-            while IFS= read -r l; do echo "::notice title=$f::$l"; done < "shots/$f.log"
-          done
+            echo "---- $1"; cat "shots/$1.log" || true
+            while IFS= read -r l; do echo "::notice title=$1::$l"; done < "shots/$1.log"
+          }
+          # 1) путь в командной строке, светлая тема
+          JVIEW_DEBUG=1 "$APP/Contents/MacOS/JView" "$PWD/sample.json" > shots/arg-json.log 2>&1 &
+          shot arg-json
+          # 2) как из Finder (open), тёмная тема
+          defaults write -g AppleInterfaceStyle Dark
+          open --env JVIEW_DEBUG=1 --stderr "$PWD/shots/finder-xml-dark.log" -a "$APP" "$PWD/sample.xml"
+          shot finder-xml-dark
+          # 3) приложение уже запущено, файл приходит потом (как «Открыть с помощью»)
+          open --env JVIEW_DEBUG=1 --stderr "$PWD/shots/running-json-dark.log" -a "$APP"
+          sleep 5
+          open -a "$APP" "$PWD/sample.json"
+          shot running-json-dark
+          defaults delete -g AppleInterfaceStyle || true
       - uses: actions/upload-artifact@v4
         with:
           name: JView-macos-universal

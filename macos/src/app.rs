@@ -78,6 +78,28 @@ define_class!(
             }
         }
 
+        /// Файл → Открыть по адресу (URL)… (⇧⌘O)
+        #[unsafe(method(openLocation:))]
+        fn open_location(&self, _sender: Option<&AnyObject>) {
+            let mtm = self.mtm();
+            let initial = clipboard_text().filter(|t| jview_core::fetch::is_url(t)).map(|t| t.trim().to_string()).unwrap_or_else(|| "https://".into());
+            if let Some(url) = ask_url(mtm, &initial) {
+                open_url(mtm, url);
+            }
+        }
+
+        /// Вставить (⌘V в дереве): адрес — скачать, текст — открыть как файл.
+        /// В поле поиска ⌘V вставляет текст как обычно (поле обрабатывает его раньше).
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            paste_clipboard(self.mtm());
+        }
+
+        #[unsafe(method(pasteFromClipboard:))]
+        fn paste_from_clipboard(&self, _sender: Option<&AnyObject>) {
+            paste_clipboard(self.mtm());
+        }
+
         /// Новое пустое окно (⌘N).
         #[unsafe(method(newWindow:))]
         fn new_window(&self, _sender: Option<&AnyObject>) {
@@ -105,6 +127,68 @@ impl AppDelegate {
 pub fn open_path(mtm: MainThreadMarker, path: PathBuf) {
     let v = viewer::find_empty().unwrap_or_else(|| Viewer::create(mtm));
     v.load(path, String::new(), String::new());
+}
+
+fn clipboard_text() -> Option<String> {
+    let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+    // SAFETY: NSPasteboardTypeString — константа AppKit.
+    pb.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString }).map(|s| s.to_string())
+}
+
+/// Спросить адрес.
+fn ask_url(mtm: MainThreadMarker, initial: &str) -> Option<String> {
+    let a = objc2_app_kit::NSAlert::new(mtm);
+    a.setMessageText(&ns(&tr!("Відкрити за адресою", "Открыть по адресу", "Open URL")));
+    a.setInformativeText(&ns(&tr!(
+        "Адреса файлу JSON, XML, YAML… або сторінки сайту (http:// чи https://):",
+        "Адрес файла JSON, XML, YAML… или страницы сайта (http:// или https://):",
+        "Address of a JSON, XML, YAML… file or a web page (http:// or https://):"
+    )));
+    let field = objc2_app_kit::NSTextField::textFieldWithString(&ns(initial), mtm);
+    field.setFrame(crate::ui::rect(0.0, 0.0, 420.0, 24.0));
+    a.setAccessoryView(Some(&field));
+    a.addButtonWithTitle(&ns(&tr!("Відкрити", "Открыть", "Open")));
+    a.addButtonWithTitle(&ns(&tr!("Скасувати", "Отмена", "Cancel")));
+    a.window().setInitialFirstResponder(Some(&field));
+    // первая кнопка — NSAlertFirstButtonReturn (1000)
+    if a.runModal() != 1000 {
+        return None;
+    }
+    Some(field.stringValue().to_string().trim().to_string()).filter(|s| !s.is_empty())
+}
+
+pub fn open_url(mtm: MainThreadMarker, url: String) {
+    if !jview_core::fetch::is_url(&url) {
+        crate::ui::alert(
+            mtm,
+            &tr!("Неправильна адреса", "Неправильный адрес", "Invalid address"),
+            &tr!("Адреса має починатися з http:// або https://", "Адрес должен начинаться с http:// или https://", "The address must start with http:// or https://"),
+            true,
+        );
+        return;
+    }
+    let v = viewer::find_empty().unwrap_or_else(|| Viewer::create(mtm));
+    v.download(url);
+}
+
+fn paste_clipboard(mtm: MainThreadMarker) {
+    let Some(text) = clipboard_text().filter(|t| !t.trim().is_empty()) else {
+        crate::ui::alert(mtm, &tr!("Буфер обміну порожній", "Буфер обмена пуст", "The clipboard is empty"), &tr!("У буфері обміну немає тексту.", "В буфере обмена нет текста.", "There is no text in the clipboard."), false);
+        return;
+    };
+    if jview_core::fetch::is_url(&text) {
+        open_url(mtm, text.trim().to_string());
+        return;
+    }
+    let dir = viewer::temp_dir("clipboard");
+    let _ = std::fs::create_dir_all(&dir);
+    let ext = jview_core::fetch::ext_for_content(text.as_bytes());
+    let n = (1..10_000).find(|i| !dir.join(format!("clipboard-{i}{ext}")).exists()).unwrap_or(0);
+    let path = dir.join(format!("clipboard-{n}{ext}"));
+    match std::fs::write(&path, text.as_bytes()) {
+        Ok(()) => open_path(mtm, path),
+        Err(e) => crate::ui::alert(mtm, &tr!("Не вдалося зберегти текст", "Не удалось сохранить текст", "Could not save the text"), &e.to_string(), true),
+    }
 }
 
 /// Диалог выбора файлов.
@@ -146,6 +230,8 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     let m = menu(mtm, &file_title);
     m.addItem(&item(mtm, &tr!("Нове вікно", "Новое окно", "New Window"), Some(sel!(newWindow:)), "n"));
     m.addItem(&item(mtm, &tr!("Відкрити…", "Открыть…", "Open…"), Some(sel!(openDocument:)), "o"));
+    m.addItem(&item(mtm, &tr!("Відкрити за адресою (URL)…", "Открыть по адресу (URL)…", "Open URL…"), Some(sel!(openLocation:)), "O"));
+    m.addItem(&item(mtm, &tr!("Відкрити текст із буфера обміну", "Открыть текст из буфера обмена", "Open Text from Clipboard"), Some(sel!(pasteFromClipboard:)), ""));
     let enc = menu(mtm, "");
     enc.addItem(&tagged(mtm, &tr!("Автоматично", "Автоматически", "Automatic"), sel!(reopenWithEncoding:), "", -1));
     enc.addItem(&NSMenuItem::separatorItem(mtm));
@@ -177,6 +263,7 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     let m = menu(mtm, &edit_title);
     m.addItem(&item(mtm, &tr!("Копіювати", "Копировать", "Copy"), Some(sel!(copy:)), "c"));
     m.addItem(&item(mtm, &tr!("Копіювати шлях", "Копировать путь", "Copy Path"), Some(sel!(copyPath:)), "C"));
+    m.addItem(&item(mtm, &tr!("Вставити", "Вставить", "Paste"), Some(sel!(paste:)), "v"));
     m.addItem(&item(mtm, &tr!("Виділити все", "Выделить всё", "Select All"), Some(sel!(selectAll:)), "a"));
     m.addItem(&NSMenuItem::separatorItem(mtm));
     m.addItem(&item(mtm, &tr!("Знайти…", "Найти…", "Find…"), Some(sel!(focusSearch:)), "f"));
