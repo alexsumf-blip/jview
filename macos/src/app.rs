@@ -1,6 +1,6 @@
 //! Приложение: делегат, главное меню, открытие файлов.
 
-use crate::ui::{item, menu, ns, on_main, submenu, tagged};
+use crate::ui::{item, item_mod, menu, ns, on_main, submenu, tagged};
 use crate::viewer::{self, Viewer};
 use jview_core::tr;
 use objc2::rc::Retained;
@@ -267,13 +267,28 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     m.addItem(&item(mtm, &tr!("Виділити все", "Выделить всё", "Select All"), Some(sel!(selectAll:)), "a"));
     m.addItem(&NSMenuItem::separatorItem(mtm));
     m.addItem(&item(mtm, &tr!("Знайти…", "Найти…", "Find…"), Some(sel!(focusSearch:)), "f"));
+    m.addItem(&item_mod(mtm, &tr!("Знайти і замінити…", "Найти и заменить…", "Find and Replace…"), sel!(toggleReplace:), "f", true, false));
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Режим редагування", "Режим редактирования", "Editing Mode"), Some(sel!(toggleEditing:)), "e"));
+    m.addItem(&item(mtm, &tr!("Записати правку у файл", "Записать правку в файл", "Write Edit to File"), Some(sel!(applyEdit:)), "\r"));
+    m.addItem(&item(mtm, &tr!("Повернути значення", "Вернуть значение", "Revert Value"), Some(sel!(revertEdit:)), ""));
+    m.addItem(&item_mod(mtm, &tr!("Перейменувати…", "Переименовать…", "Rename…"), sel!(renameNode:), "r", true, false));
+    m.addItem(&item(mtm, &tr!("Видалити вузол…", "Удалить узел…", "Delete Node…"), Some(sel!(deleteNode:)), "\u{8}"));
+    m.addItem(&item_mod(mtm, &tr!("Скасувати правку у файлі", "Отменить правку в файле", "Undo File Edit"), sel!(undoEdit:), "z", true, false));
     submenu(mtm, &bar, &edit_title, &m);
 
     // ---- Вид ----
     let view_title = tr!("Вигляд", "Вид", "View");
     let m = menu(mtm, &view_title);
-    m.addItem(&item(mtm, &tr!("Розгорнути все всередині", "Раскрыть всё внутри", "Expand All Inside"), Some(sel!(expandAllInside:)), "e"));
-    m.addItem(&item(mtm, &tr!("Згорнути все", "Свернуть всё", "Collapse All"), Some(sel!(collapseAll:)), "E"));
+    m.addItem(&item_mod(mtm, &tr!("Розгорнути все всередині", "Раскрыть всё внутри", "Expand All Inside"), sel!(expandAllInside:), "e", true, false));
+    m.addItem(&tagged(mtm, &tr!("Згорнути все", "Свернуть всё", "Collapse All"), sel!(expandToLevel:), "0", 0));
+    let lv = menu(mtm, "");
+    for n in 1..=9 {
+        lv.addItem(&tagged(mtm, &tr!("Рівень {n}", "Уровень {n}", "Level {n}"), sel!(expandToLevel:), &n.to_string(), n));
+    }
+    let it = item(mtm, &tr!("Розгорнути до рівня", "Раскрыть до уровня", "Expand to Level"), None, "");
+    it.setSubmenu(Some(&lv));
+    m.addItem(&it);
     m.addItem(&NSMenuItem::separatorItem(mtm));
     m.addItem(&item(mtm, &tr!("Перейти до помилки", "Перейти к ошибке", "Go to Error"), Some(sel!(gotoError:)), "j"));
     m.addItem(&item(mtm, &tr!("Статистика файлу…", "Статистика файла…", "File Statistics…"), Some(sel!(showStats:)), "i"));

@@ -72,6 +72,21 @@ pub fn item(mtm: MainThreadMarker, title: &str, action: Option<Sel>, key: &str) 
     unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(title), action, &ns(key)) }
 }
 
+/// Пункт меню с клавишей и модификаторами (⌥ — `alt`, ⇧ — `shift`, ⌘ всегда).
+pub fn item_mod(mtm: MainThreadMarker, title: &str, action: Sel, key: &str, alt: bool, shift: bool) -> Retained<NSMenuItem> {
+    use objc2_app_kit::NSEventModifierFlags as F;
+    let it = item(mtm, title, Some(action), key);
+    let mut m = F::Command;
+    if alt {
+        m |= F::Option;
+    }
+    if shift {
+        m |= F::Shift;
+    }
+    it.setKeyEquivalentModifierMask(m);
+    it
+}
+
 pub fn tagged(mtm: MainThreadMarker, title: &str, action: Sel, key: &str, tag: isize) -> Retained<NSMenuItem> {
     let it = item(mtm, title, Some(action), key);
     it.setTag(tag);
@@ -84,4 +99,38 @@ pub fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str, sub: &NSMenu) -
     it.setSubmenu(Some(sub));
     bar.addItem(&it);
     it
+}
+
+/// Вопрос с несколькими кнопками; возвращает номер нажатой (с 0).
+pub fn ask(mtm: MainThreadMarker, title: &str, text: &str, buttons: &[&str]) -> usize {
+    let a = NSAlert::new(mtm);
+    a.setMessageText(&ns(title));
+    a.setInformativeText(&ns(text));
+    for b in buttons {
+        a.addButtonWithTitle(&ns(b));
+    }
+    // NSAlertFirstButtonReturn = 1000, дальше по порядку
+    (a.runModal() - 1000).max(0) as usize
+}
+
+/// Диалог «Сохранить как» с предложенным именем.
+pub fn save_panel(mtm: MainThreadMarker, name: &str) -> Option<std::path::PathBuf> {
+    let panel = objc2_app_kit::NSSavePanel::savePanel(mtm);
+    panel.setNameFieldStringValue(&ns(name));
+    if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+        return None;
+    }
+    panel.URL().and_then(|u| u.path()).map(|p| std::path::PathBuf::from(p.to_string()))
+}
+
+/// Диалог «Открыть» для одного файла.
+pub fn open_panel(mtm: MainThreadMarker, title: &str) -> Option<std::path::PathBuf> {
+    let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
+    panel.setAllowsMultipleSelection(false);
+    panel.setCanChooseDirectories(false);
+    panel.setMessage(Some(&ns(title)));
+    if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+        return None;
+    }
+    panel.URLs().iter().next().and_then(|u| u.path()).map(|p| std::path::PathBuf::from(p.to_string()))
 }
