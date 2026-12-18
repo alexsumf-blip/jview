@@ -1,0 +1,71 @@
+name: macOS
+
+# Universal-сборка JView.app (Apple Silicon + Intel) и проверка запуска:
+# приложение открывает тестовые JSON и XML, снимок окна — в артефакте.
+on:
+  push:
+    paths:
+      - 'macos/**'
+      - 'core/src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/macos.yml'
+  pull_request:
+    paths:
+      - 'macos/**'
+      - 'core/src/**'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Сборка JView.app (universal)
+        run: NO_DMG=1 ./macos/build.sh
+      - name: Тестовые файлы
+        run: |
+          cargo build --release -p jview-core
+          ./target/release/jview-cli gen sample.json 5 records
+          ./target/release/jview-cli gen sample.xml 5 xml
+      - name: Запуск и снимки окна
+        run: |
+          mkdir -p shots
+          for f in sample.json sample.xml; do
+            JVIEW_DEBUG=1 target/macos/JView.app/Contents/MacOS/JView "$PWD/$f" > "shots/$f.log" 2>&1 &
+            PID=$!
+            sleep 8
+            screencapture -x "shots/$f.png" || true
+            kill $PID || true
+            sleep 1
+            echo "---- $f"
+            cat "shots/$f.log"
+            while IFS= read -r l; do echo "::notice title=$f::$l"; done < "shots/$f.log"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JView-macos-universal
+          path: target/macos/*.zip
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-shots
+          path: shots/
+          retention-days: 3
+      # отладка на рабочих ветках: снимки кладутся в ветку, чтобы их было видно в репозитории
+      - name: Снимки в ветку (только claude/*)
+        if: github.event_name == 'push' && startsWith(github.ref_name, 'claude/')
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p debug && cp shots/* debug/
+          git add debug
+          git commit -m "Снимки macOS (отладка)" || exit 0
+          git push origin HEAD:${{ github.ref_name }}

@@ -916,6 +916,61 @@ impl Viewer {
             ui.text.setString(&ns(&error_text(&doc)));
         }
         ui.window.makeFirstResponder(Some(&ui.outline));
+        self.debug_dump("loaded");
+        if std::env::var_os("JVIEW_DEBUG").is_some() {
+            let id = self.ivars().id;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                on_main(move |_| {
+                    if let Some(v) = by_id(id) {
+                        v.debug_dump("later");
+                    }
+                });
+            });
+        }
+    }
+
+    /// Отладка: размеры панелей и число строк (JVIEW_DEBUG=1, вывод в stderr).
+    fn debug_dump(&self, when: &str) {
+        if std::env::var_os("JVIEW_DEBUG").is_none() {
+            return;
+        }
+        let ui = self.ui();
+        let f = |r: objc2_foundation::NSRect| format!("({:.0},{:.0} {:.0}x{:.0})", r.origin.x, r.origin.y, r.size.width, r.size.height);
+        let roots = self.ivars().state.borrow().roots.len();
+        let mut out = format!(
+            "[{when}] roots={roots} rows={} outline={} window={} content={}",
+            ui.outline.numberOfRows(),
+            f(ui.outline.frame()),
+            f(ui.window.frame()),
+            ui.window.contentView().map(|v| f(v.frame())).unwrap_or_default()
+        );
+        if let Some(sv) = ui.outline.enclosingScrollView() {
+            out.push_str(&format!(" treeScroll={} hidden={}", f(sv.frame()), sv.isHidden()));
+        }
+        out.push_str(&format!(" vsplit={}", f(ui.vsplit.frame())));
+        for (i, v) in ui.vsplit.subviews().iter().enumerate() {
+            out.push_str(&format!(" v{i}={}", f(v.frame())));
+            for (j, w) in v.subviews().iter().enumerate() {
+                out.push_str(&format!(" v{i}.{j}={}", f(w.frame())));
+            }
+        }
+        let cols = ui.outline.tableColumns();
+        if let Some(c) = cols.iter().next() {
+            out.push_str(&format!(" colWidth={:.0}", c.width()));
+        }
+        if ui.outline.numberOfRows() > 0 {
+            match ui.outline.viewAtColumn_row_makeIfNecessary(0, 0, true) {
+                Some(cell) => {
+                    let tf = cell.downcast_ref::<NSTextField>().map(|t| t.stringValue().to_string()).unwrap_or_else(|| "?".into());
+                    out.push_str(&format!(" cell0={} text={tf:?}", f(cell.frame())));
+                }
+                None => out.push_str(" cell0=none"),
+            }
+        }
+        out.push_str(&format!(" textLen={} textView={}", ui.text.string().length(), f(ui.text.frame())));
+        out.push_str(&format!(" status={:?}", ui.status.stringValue().to_string()));
+        eprintln!("{out}");
     }
 
     fn children(&self, it: &TreeItem) -> Vec<Retained<TreeItem>> {
