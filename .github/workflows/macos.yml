@@ -4,6 +4,7 @@ name: macOS
 # приложение открывает тестовые JSON и XML, снимок окна — в артефакте.
 on:
   push:
+    branches: [main]
     paths:
       - 'macos/**'
       - 'core/src/**'

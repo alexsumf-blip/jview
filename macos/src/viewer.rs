@@ -45,8 +45,28 @@ pub fn count() -> usize {
     VIEWERS.with(|v| v.borrow().len())
 }
 
-fn by_id(id: usize) -> Option<Retained<Viewer>> {
+pub(crate) fn by_id(id: usize) -> Option<Retained<Viewer>> {
     VIEWERS.with(|v| v.borrow().iter().find(|x| x.ivars().id == id).cloned())
+}
+
+/// Все окна просмотра.
+pub fn all() -> Vec<Retained<Viewer>> {
+    VIEWERS.with(|v| v.borrow().clone())
+}
+
+/// Окно просмотра, которое сейчас активно.
+pub fn key_viewer(_mtm: MainThreadMarker) -> Option<Retained<Viewer>> {
+    VIEWERS.with(|v| v.borrow().iter().find(|x| x.ui().window.isKeyWindow()).cloned())
+}
+
+/// Обновить список недавних файлов в пустых окнах.
+pub fn refresh_start_screens() {
+    let list: Vec<Retained<Viewer>> = VIEWERS.with(|v| v.borrow().clone());
+    for v in list {
+        if v.ivars().state.borrow().doc.is_none() && v.ivars().job.borrow().is_none() {
+            v.show_start();
+        }
+    }
 }
 
 /// Пустое (без документа и без работы) окно — сперва активное.
@@ -61,14 +81,14 @@ pub fn find_empty() -> Option<Retained<Viewer>> {
 // ---------- узел дерева ----------
 
 pub struct ItemIvars {
-    node: Node,
-    label: String,
+    pub(crate) node: Node,
+    pub(crate) label: String,
     /// Длина «ключ: » в начале подписи (UTF-16), чтобы раскрасить значение.
-    prefix: usize,
-    expandable: bool,
+    pub(crate) prefix: usize,
+    pub(crate) expandable: bool,
     /// Тип значения; None — диапазон элементов.
-    kind: Option<ValueKind>,
-    children: RefCell<Option<Vec<Retained<TreeItem>>>>,
+    pub(crate) kind: Option<ValueKind>,
+    pub(crate) children: RefCell<Option<Vec<Retained<TreeItem>>>>,
 }
 
 define_class!(
@@ -136,6 +156,8 @@ pub struct HitsIvars {
     owner: usize,
     /// (путь, значение, смещение)
     rows: RefCell<Vec<(Retained<NSString>, Retained<NSString>, u64)>>,
+    /// Недавние файлы (стартовый экран): щелчок открывает файл.
+    files: RefCell<Vec<PathBuf>>,
 }
 
 define_class!(
@@ -180,7 +202,7 @@ impl HitsSource {
     }
 
     fn new(mtm: MainThreadMarker, owner: usize) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(HitsIvars { owner, rows: RefCell::new(Vec::new()) });
+        let this = Self::alloc(mtm).set_ivars(HitsIvars { owner, rows: RefCell::new(Vec::new()), files: RefCell::new(Vec::new()) });
         // SAFETY: init у NSObject.
         unsafe { msg_send![super(this), init] }
     }
@@ -188,42 +210,60 @@ impl HitsSource {
 
 // ---------- окно просмотра ----------
 
-struct Ui {
-    window: Retained<NSWindow>,
-    search: Retained<NSSearchField>,
-    scope: Retained<NSPopUpButton>,
-    case: Retained<NSButton>,
-    word: Retained<NSButton>,
-    regex: Retained<NSButton>,
-    outline: Retained<NSOutlineView>,
-    path: Retained<NSTextField>,
-    text: Retained<NSTextView>,
-    split: Retained<NSSplitView>,
-    hits_scroll: Retained<NSScrollView>,
-    hits: Retained<NSTableView>,
-    hits_src: Retained<HitsSource>,
-    status: Retained<NSTextField>,
-    busy_label: Retained<NSTextField>,
-    progress: Retained<NSProgressIndicator>,
-    cancel: Retained<NSButton>,
+pub(crate) struct Ui {
+    pub(crate) window: Retained<NSWindow>,
+    pub(crate) search: Retained<NSSearchField>,
+    pub(crate) replace_field: Retained<NSTextField>,
+    pub(crate) replace_btn: Retained<NSButton>,
+    pub(crate) scope: Retained<NSPopUpButton>,
+    pub(crate) case: Retained<NSButton>,
+    pub(crate) word: Retained<NSButton>,
+    pub(crate) regex: Retained<NSButton>,
+    pub(crate) outline: Retained<NSOutlineView>,
+    pub(crate) path: Retained<NSTextField>,
+    pub(crate) text: Retained<NSTextView>,
+    pub(crate) split: Retained<NSSplitView>,
+    pub(crate) hits_scroll: Retained<NSScrollView>,
+    pub(crate) hits: Retained<NSTableView>,
+    pub(crate) hits_src: Retained<HitsSource>,
+    pub(crate) status: Retained<NSTextField>,
+    pub(crate) busy_label: Retained<NSTextField>,
+    pub(crate) progress: Retained<NSProgressIndicator>,
+    pub(crate) cancel: Retained<NSButton>,
 }
 
 #[derive(Default)]
-struct State {
-    doc: Option<Arc<Document>>,
-    path: Option<PathBuf>,
-    encoding: String,
-    zip_entry: String,
-    roots: Vec<Retained<TreeItem>>,
+pub(crate) struct State {
+    pub(crate) doc: Option<Arc<Document>>,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) encoding: String,
+    pub(crate) zip_entry: String,
+    pub(crate) roots: Vec<Retained<TreeItem>>,
+    /// После открытия выделить узел с этим смещением (после правки или замены).
+    pub(crate) restore: Option<u64>,
 }
 
 pub struct ViewerIvars {
-    id: usize,
-    ui: OnceCell<Ui>,
-    state: RefCell<State>,
+    pub(crate) id: usize,
+    pub(crate) ui: OnceCell<Ui>,
+    pub(crate) state: RefCell<State>,
     /// Флаг отмены текущей долгой операции (None — ничего не идёт).
-    job: RefCell<Option<Arc<AtomicBool>>>,
-    hits_shown: Cell<bool>,
+    pub(crate) job: RefCell<Option<Arc<AtomicBool>>>,
+    pub(crate) hits_shown: Cell<bool>,
+    /// Строка «Заменить на» показана.
+    pub(crate) replace_shown: Cell<bool>,
+    /// Режим редактирования включён.
+    pub(crate) editing: Cell<bool>,
+    /// Что сейчас правится в панели значения.
+    pub(crate) edit: RefCell<Option<crate::edit::EditSession>>,
+    /// История переходов (назад/вперёд).
+    pub(crate) history: RefCell<jview_core::nav::History>,
+    /// Следить за файлом (как tail -f).
+    pub(crate) watch: Cell<bool>,
+    /// О том, что файл изменился, уже сказано.
+    pub(crate) change_noted: Cell<bool>,
+    /// После открытия перейти к концу (файл дописан при слежении).
+    pub(crate) follow_end: Cell<bool>,
 }
 
 define_class!(
@@ -297,6 +337,7 @@ define_class!(
         #[unsafe(method(outlineViewSelectionDidChange:))]
         fn selection_changed(&self, _n: &NSNotification) {
             self.show_selected();
+            self.record_selection();
         }
     }
 
@@ -417,6 +458,118 @@ define_class!(
             }
         }
 
+        #[unsafe(method(toggleReplace:))]
+        fn toggle_replace_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_replace();
+        }
+
+        #[unsafe(method(replaceAll:))]
+        fn replace_all_action(&self, _sender: Option<&AnyObject>) {
+            self.replace_all();
+        }
+
+        #[unsafe(method(toggleEditing:))]
+        fn toggle_editing_action(&self, sender: Option<&AnyObject>) {
+            self.toggle_editing(sender.and_then(|s| s.downcast_ref::<objc2_app_kit::NSMenuItem>()));
+        }
+
+        #[unsafe(method(applyEdit:))]
+        fn apply_edit_action(&self, _sender: Option<&AnyObject>) {
+            self.apply_edit();
+        }
+
+        #[unsafe(method(revertEdit:))]
+        fn revert_edit_action(&self, _sender: Option<&AnyObject>) {
+            self.show_selected();
+        }
+
+        #[unsafe(method(renameNode:))]
+        fn rename_node_action(&self, _sender: Option<&AnyObject>) {
+            self.start_rename();
+        }
+
+        #[unsafe(method(deleteNode:))]
+        fn delete_node_action(&self, _sender: Option<&AnyObject>) {
+            self.delete_node();
+        }
+
+        #[unsafe(method(undoEdit:))]
+        fn undo_edit_action(&self, _sender: Option<&AnyObject>) {
+            self.undo_edit();
+        }
+
+        #[unsafe(method(expandToLevel:))]
+        fn expand_level_action(&self, sender: Option<&AnyObject>) {
+            let n = sender.and_then(|s| s.downcast_ref::<objc2_app_kit::NSMenuItem>()).map_or(1, |m| m.tag());
+            self.expand_to_level(n.max(0) as usize);
+        }
+
+        #[unsafe(method(showTable:))]
+        fn show_table_action(&self, _sender: Option<&AnyObject>) {
+            self.show_table();
+        }
+
+        #[unsafe(method(compareWith:))]
+        fn compare_action(&self, _sender: Option<&AnyObject>) {
+            self.compare_with();
+        }
+
+        #[unsafe(method(validateSchema:))]
+        fn validate_action(&self, _sender: Option<&AnyObject>) {
+            self.validate_schema();
+        }
+
+        #[unsafe(method(makeSchema:))]
+        fn make_schema_action(&self, _sender: Option<&AnyObject>) {
+            self.make_schema();
+        }
+
+        #[unsafe(method(toggleBookmark:))]
+        fn toggle_bookmark_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_bookmark();
+        }
+
+        #[unsafe(method(gotoBookmark:))]
+        fn goto_bookmark_action(&self, sender: Option<&AnyObject>) {
+            if let Some(t) = sender.and_then(|s| s.downcast_ref::<objc2_app_kit::NSMenuItem>()) {
+                self.goto_bookmark(t.tag().max(0) as usize);
+            }
+        }
+
+        #[unsafe(method(clearBookmarks:))]
+        fn clear_bookmarks_action(&self, _sender: Option<&AnyObject>) {
+            self.clear_bookmarks();
+        }
+
+        #[unsafe(method(toggleWatch:))]
+        fn toggle_watch_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_watch();
+        }
+
+        /// Галочки у переключателей этого окна.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &objc2_app_kit::NSMenuItem) -> bool {
+            let on = match item.action() {
+                Some(a) if a == objc2::sel!(toggleWatch:) => Some(self.ivars().watch.get()),
+                Some(a) if a == objc2::sel!(toggleEditing:) => Some(self.ivars().editing.get()),
+                _ => None,
+            };
+            if let Some(on) = on {
+                item.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            }
+            true
+        }
+
+        #[unsafe(method(goBack:))]
+        fn go_back_action(&self, _sender: Option<&AnyObject>) {
+            self.go_history(false);
+        }
+
+        #[unsafe(method(goForward:))]
+        fn go_forward_action(&self, _sender: Option<&AnyObject>) {
+            self.go_history(true);
+        }
+
         #[unsafe(method(showStats:))]
         fn show_stats(&self, _sender: Option<&AnyObject>) {
             let Some(doc) = self.doc() else { return };
@@ -479,12 +632,19 @@ impl Viewer {
                 tf
             });
         let iv = it.ivars();
+        let marked = self.doc().is_some_and(|d| crate::nav::is_marked(&d.path.display().to_string(), &iv.node));
+        let font = if marked {
+            // SAFETY: NSFontWeightBold — константа AppKit.
+            objc2_app_kit::NSFont::monospacedSystemFontOfSize_weight(12.0, unsafe { objc2_app_kit::NSFontWeightBold })
+        } else {
+            mono(12.0)
+        };
         let s = NSMutableAttributedString::from_nsstring(&ns(&iv.label));
         let total = s.length();
         let prefix = iv.prefix.min(total);
         // SAFETY: атрибуты шрифта (NSFont) и цвета (NSColor), диапазоны внутри строки.
         unsafe {
-            s.addAttribute_value_range(NSFontAttributeName, &mono(12.0), NSRange::new(0, total));
+            s.addAttribute_value_range(NSFontAttributeName, &font, NSRange::new(0, total));
             s.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::labelColor(), NSRange::new(0, prefix));
             s.addAttribute_value_range(NSForegroundColorAttributeName, &kind_color(iv.kind), NSRange::new(prefix, total - prefix));
         }
@@ -514,11 +674,11 @@ impl Viewer {
         true
     }
 
-    fn ui(&self) -> &Ui {
+    pub(crate) fn ui(&self) -> &Ui {
         self.ivars().ui.get().expect("окно создано")
     }
 
-    fn doc(&self) -> Option<Arc<Document>> {
+    pub(crate) fn doc(&self) -> Option<Arc<Document>> {
         self.ivars().state.borrow().doc.clone()
     }
 
@@ -531,11 +691,20 @@ impl Viewer {
             state: RefCell::new(State::default()),
             job: RefCell::new(None),
             hits_shown: Cell::new(false),
+            replace_shown: Cell::new(false),
+            editing: Cell::new(false),
+            edit: RefCell::new(None),
+            history: RefCell::new(jview_core::nav::History::new()),
+            watch: Cell::new(false),
+            change_noted: Cell::new(false),
+            follow_end: Cell::new(false),
         });
         // SAFETY: init у NSObject.
         let this: Retained<Viewer> = unsafe { msg_send![super(this), init] };
         this.build(mtm);
         VIEWERS.with(|v| v.borrow_mut().push(this.clone()));
+        this.apply_wrap(crate::extra::settings().wrap);
+        this.show_start();
         this
     }
 
@@ -612,6 +781,22 @@ impl Viewer {
         find.setBezelStyle(NSBezelStyle::Push);
         find.setAutoresizingMask(M::ViewMinXMargin | M::ViewMinYMargin);
         content.addSubview(&find);
+
+        // строка «Заменить на» (Правка → Заменить, ⌥⌘F), по умолчанию скрыта
+        let replace_field = NSTextField::new(mtm);
+        replace_field.setFrame(rect(10.0, y - 32.0, w - right - 20.0, 24.0));
+        replace_field.setAutoresizingMask(M::ViewWidthSizable | M::ViewMinYMargin);
+        replace_field.setPlaceholderString(Some(&ns(&tr!("Замінити на…", "Заменить на…", "Replace with…"))));
+        replace_field.setHidden(true);
+        content.addSubview(&replace_field);
+        // SAFETY: действие replaceAll: реализовано в Viewer.
+        let replace_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(&ns(&tr!("Замінити все", "Заменить всё", "Replace All")), Some(target), Some(sel!(replaceAll:)), mtm)
+        };
+        replace_btn.setFrame(rect(w - right, y - 34.0, 160.0, 28.0));
+        replace_btn.setAutoresizingMask(M::ViewMinXMargin | M::ViewMinYMargin);
+        replace_btn.setHidden(true);
+        content.addSubview(&replace_btn);
 
         // ---- середина: дерево | значение, снизу результаты поиска ----
         let mid_h = h - top_h - bottom_h;
@@ -737,6 +922,8 @@ impl Viewer {
         let _ = self.ivars().ui.set(Ui {
             window,
             search,
+            replace_field,
+            replace_btn,
             scope,
             case,
             word,
@@ -773,7 +960,7 @@ impl Viewer {
 
     /// Запустить `work` в фоновом потоке. `work` получает функцию прогресса
     /// (сделано, всего) → продолжать?; `done` вызывается в главном потоке.
-    fn start_job<T: Send + 'static>(
+    pub(crate) fn start_job<T: Send + 'static>(
         &self,
         title: String,
         work: impl FnOnce(&mut dyn FnMut(&str, u64, u64) -> bool) -> T + Send + 'static,
@@ -913,6 +1100,12 @@ impl Viewer {
         let main_root = outline::main_root(&doc.view(), &top);
         let single = top.len() == 1;
         let roots = make_items(mtm, &doc, top);
+        let fresh = self.ivars().state.borrow().path.as_deref() != Some(path.as_path());
+        if fresh {
+            self.ivars().history.borrow_mut().clear();
+        }
+        crate::nav::remember_recent(mtm, &path);
+        let removed = crate::nav::validate_marks(&doc.path.display().to_string(), doc.file_size, &doc.view());
         {
             let mut st = self.ivars().state.borrow_mut();
             st.doc = Some(doc.clone());
@@ -922,6 +1115,7 @@ impl Viewer {
             st.roots = roots.clone();
         }
         ui.hits_src.ivars().rows.borrow_mut().clear();
+        ui.hits_src.ivars().files.borrow_mut().clear();
         ui.hits.reloadData();
         self.set_hits_visible(false);
         ui.outline.reloadData();
@@ -931,7 +1125,20 @@ impl Viewer {
             unsafe { ui.outline.expandItem(Some(i)) };
         }
         ui.status.setStringValue(&ns(&status_text(&doc)));
-        if let Some(first) = roots.first() {
+        if removed > 0 {
+            self.set_status(&tr!(
+                "Файл змінився: прибрано закладок, що зʼїхали: {removed}",
+                "Файл изменился: убрано съехавших закладок: {removed}",
+                "The file changed: {removed} stale bookmarks removed"
+            ));
+        }
+        self.ivars().change_noted.set(false);
+        let restore = self.ivars().state.borrow_mut().restore.take();
+        if self.ivars().follow_end.replace(false) {
+            self.show_end();
+        } else if let Some(off) = restore {
+            self.reveal(off);
+        } else if let Some(first) = roots.first() {
             // SAFETY: элемент — TreeItem из этого же дерева.
             let row = unsafe { ui.outline.rowForItem(Some(first)) };
             if row >= 0 {
@@ -996,7 +1203,7 @@ impl Viewer {
         eprintln!("{out}");
     }
 
-    fn children(&self, it: &TreeItem) -> Vec<Retained<TreeItem>> {
+    pub(crate) fn children(&self, it: &TreeItem) -> Vec<Retained<TreeItem>> {
         if let Some(c) = it.ivars().children.borrow().as_ref() {
             return c.clone();
         }
@@ -1007,7 +1214,7 @@ impl Viewer {
         items
     }
 
-    fn selected(&self) -> Option<(Arc<Document>, Retained<TreeItem>)> {
+    pub(crate) fn selected(&self) -> Option<(Arc<Document>, Retained<TreeItem>)> {
         let ui = self.ui();
         let row = ui.outline.selectedRow();
         if row < 0 {
@@ -1017,7 +1224,7 @@ impl Viewer {
         Some((self.doc()?, it))
     }
 
-    fn show_selected(&self) {
+    pub(crate) fn show_selected(&self) {
         let ui = self.ui();
         let Some((doc, it)) = self.selected() else {
             ui.path.setStringValue(&ns(""));
@@ -1027,11 +1234,15 @@ impl Viewer {
         let v = doc.view();
         let n = &it.ivars().node;
         ui.path.setStringValue(&ns(&format!("{}\n{}", outline::node_path(&v, n), outline::describe(&v, n))));
-        ui.text.setString(&ns(&outline::value_text_ex(&v, n, VALUE_BYTES, true)));
+        if self.ivars().editing.get() {
+            self.prepare_edit(&doc, n);
+        } else {
+            ui.text.setString(&ns(&outline::value_text_ex(&v, n, VALUE_BYTES, true)));
+        }
         ui.text.scrollRangeToVisible(NSRange::new(0, 0));
     }
 
-    fn select_row(&self, row: NSInteger) {
+    pub(crate) fn select_row(&self, row: NSInteger) {
         let ui = self.ui();
         let set = objc2_foundation::NSIndexSet::indexSetWithIndex(row as usize);
         ui.outline.selectRowIndexes_byExtendingSelection(&set, false);
@@ -1039,7 +1250,7 @@ impl Viewer {
     }
 
     /// Раскрыть дерево до узла со смещением `off` и выделить его.
-    fn reveal(&self, off: u64) {
+    pub(crate) fn reveal(&self, off: u64) {
         let Some(doc) = self.doc() else { return };
         let pos = outline::reveal_positions(&doc.view(), off);
         let ui = self.ui();
@@ -1067,11 +1278,14 @@ impl Viewer {
 
     /// Раскладка средней части: дерево | значение сверху, результаты поиска снизу.
     /// Размеры задаются явно, панели не могут схлопнуться.
-    fn layout(&self) {
+    pub(crate) fn layout(&self) {
         let ui = self.ui();
         let Some(content) = ui.window.contentView() else { return };
         let b = content.bounds().size;
-        let (top_h, bottom_h) = (40.0, 28.0);
+        let repl = self.ivars().replace_shown.get();
+        ui.replace_field.setHidden(!repl);
+        ui.replace_btn.setHidden(!repl);
+        let (top_h, bottom_h) = (if repl { 72.0 } else { 40.0 }, 28.0);
         let mid_h = (b.height - top_h - bottom_h).max(100.0);
         let show = self.ivars().hits_shown.get();
         let hits_h = if show { (mid_h * 0.32).round().max(80.0) } else { 0.0 };
@@ -1092,7 +1306,11 @@ impl Viewer {
         }
     }
 
-    fn set_hits_visible(&self, show: bool) {
+    pub(crate) fn set_status(&self, text: &str) {
+        self.ui().status.setStringValue(&ns(text));
+    }
+
+    pub(crate) fn set_hits_visible(&self, show: bool) {
         if self.ivars().hits_shown.get() == show {
             return;
         }
@@ -1156,8 +1374,7 @@ impl Viewer {
     fn search_done(&self, r: Result<SearchEnd, String>, rows: Vec<(String, String, u64)>) {
         let ui = self.ui();
         let n = rows.len();
-        *ui.hits_src.ivars().rows.borrow_mut() = rows.into_iter().map(|(p, v, o)| (ns(&p), ns(&v), o)).collect();
-        ui.hits.reloadData();
+        self.show_results(&tr!("Шлях", "Путь", "Path"), &tr!("Значення", "Значение", "Value"), rows, Vec::new());
         let note = match &r {
             Err(e) => {
                 alert(self.mtm(), &tr!("Помилка пошуку", "Ошибка поиска", "Search error"), e, true);
@@ -1169,7 +1386,6 @@ impl Viewer {
         };
         let doc_status = self.doc().map(|d| status_text(&d)).unwrap_or_default();
         ui.status.setStringValue(&ns(&format!("{}{note} · {doc_status}", tr!("Знайдено: {n}", "Найдено: {n}", "Found: {n}"))));
-        self.set_hits_visible(true);
         if n > 0 {
             let set = objc2_foundation::NSIndexSet::indexSetWithIndex(0);
             ui.hits.selectRowIndexes_byExtendingSelection(&set, false);
@@ -1178,10 +1394,42 @@ impl Viewer {
         }
     }
 
+    /// Показать список снизу: результаты поиска, отличия, проблемы схемы или
+    /// недавние файлы (`files` не пуст — щелчок открывает файл, иначе переходит к смещению).
+    pub(crate) fn show_results(&self, col_a: &str, col_b: &str, rows: Vec<(String, String, u64)>, files: Vec<PathBuf>) {
+        let ui = self.ui();
+        let cols = ui.hits.tableColumns();
+        for (i, t) in [col_a, col_b].iter().enumerate() {
+            if let Some(c) = cols.iter().nth(i) {
+                c.setTitle(&ns(t));
+            }
+        }
+        *ui.hits_src.ivars().rows.borrow_mut() = rows.into_iter().map(|(p, v, o)| (ns(&p), ns(&v), o)).collect();
+        *ui.hits_src.ivars().files.borrow_mut() = files;
+        ui.hits.reloadData();
+        ui.hits.headerView().map(|h| h.setNeedsDisplay(true));
+        self.set_hits_visible(true);
+    }
+
     pub fn hit_selected(&self) {
         let ui = self.ui();
         let row = ui.hits.selectedRow();
         if row < 0 {
+            return;
+        }
+        let file = ui.hits_src.ivars().files.borrow().get(row as usize).cloned();
+        if let Some(path) = file {
+            if !path.exists() {
+                crate::nav::forget_recent(self.mtm(), &path);
+                self.set_status(&tr!("Файл не знайдено, прибрано зі списку", "Файл не найден, убран из списка", "File not found, removed from the list"));
+                return;
+            }
+            // недавний файл: открыть в этом окне
+            if self.doc().is_none() {
+                self.load(path, String::new(), String::new());
+            } else {
+                crate::app::open_path(self.mtm(), path);
+            }
             return;
         }
         let off = ui.hits_src.ivars().rows.borrow().get(row as usize).map(|r| r.2);

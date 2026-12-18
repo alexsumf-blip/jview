@@ -1,13 +1,13 @@
 //! Приложение: делегат, главное меню, открытие файлов.
 
-use crate::ui::{item, menu, ns, on_main, submenu, tagged};
+use crate::ui::{item, item_mod, menu, ns, on_main, submenu, tagged};
 use crate::viewer::{self, Viewer};
 use jview_core::tr;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSWorkspace,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSMenu, NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL};
 use std::path::PathBuf;
@@ -35,6 +35,8 @@ define_class!(
                     open_path(mtm, p);
                 }
             }
+            crate::extra::start_watcher();
+            crate::extra::check_updates_at_startup();
             // если Finder ничего не передал — пустое окно (файл можно перетащить)
             on_main(|mtm| {
                 if viewer::count() == 0 {
@@ -68,7 +70,73 @@ define_class!(
         }
     }
 
+    unsafe impl NSMenuDelegate for AppDelegate {
+        /// Меню «Закладки» заполняется перед показом — для активного окна.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, m: &NSMenu) {
+            crate::nav::fill_marks_menu(self.mtm(), m);
+        }
+    }
+
     impl AppDelegate {
+        /// Файл → Недавние файлы → …
+        #[unsafe(method(openRecent:))]
+        fn open_recent(&self, sender: Option<&AnyObject>) {
+            let mtm = self.mtm();
+            let tag = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()).map_or(-1, |m| m.tag());
+            let Some(p) = (tag >= 0).then(|| crate::nav::recent_at(tag as usize)).flatten() else { return };
+            if p.exists() {
+                open_path(mtm, p);
+            } else {
+                crate::nav::forget_recent(mtm, &p);
+                crate::ui::alert(mtm, &tr!("Файл не знайдено", "Файл не найден", "File not found"), &p.display().to_string(), true);
+            }
+        }
+
+        #[unsafe(method(toggleWrap:))]
+        fn toggle_wrap(&self, _sender: Option<&AnyObject>) {
+            crate::extra::toggle_wrap();
+        }
+
+        #[unsafe(method(toggleAutoUpdates:))]
+        fn toggle_auto_updates(&self, _sender: Option<&AnyObject>) {
+            crate::extra::toggle_auto_updates();
+        }
+
+        #[unsafe(method(showHelp:))]
+        fn show_help(&self, _sender: Option<&AnyObject>) {
+            crate::extra::show_help(self.mtm());
+        }
+
+        #[unsafe(method(checkUpdates:))]
+        fn check_updates(&self, _sender: Option<&AnyObject>) {
+            crate::extra::check_updates(true);
+        }
+
+        #[unsafe(method(makeDefaultApp:))]
+        fn make_default_app(&self, _sender: Option<&AnyObject>) {
+            crate::extra::make_default(self.mtm());
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            let st = crate::extra::settings();
+            let on = match item.action() {
+                Some(a) if a == sel!(toggleWrap:) => Some(st.wrap),
+                Some(a) if a == sel!(toggleAutoUpdates:) => Some(st.check_updates),
+                _ => None,
+            };
+            if let Some(on) = on {
+                item.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            }
+            true
+        }
+
+        #[unsafe(method(clearRecent:))]
+        fn clear_recent(&self, _sender: Option<&AnyObject>) {
+            crate::nav::clear_recent(self.mtm());
+        }
+
         /// Файл → Открыть… (⌘O)
         #[unsafe(method(openDocument:))]
         fn open_document(&self, _sender: Option<&AnyObject>) {
@@ -203,12 +271,16 @@ pub fn choose_files(mtm: MainThreadMarker) -> Vec<PathBuf> {
     panel.URLs().iter().filter_map(|u| u.path().map(|p| PathBuf::from(p.to_string()))).collect()
 }
 
-fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
+fn build_menu(mtm: MainThreadMarker, app: &NSApplication, delegate: &AppDelegate) {
     let bar = menu(mtm, "");
 
     // ---- JView ----
     let m = menu(mtm, "JView");
     m.addItem(&item(mtm, &tr!("Про JView", "О программе JView", "About JView"), Some(sel!(orderFrontStandardAboutPanel:)), ""));
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Зробити програмою за замовчуванням…", "Сделать программой по умолчанию…", "Make Default App…"), Some(sel!(makeDefaultApp:)), ""));
+    m.addItem(&item(mtm, &tr!("Перевірити оновлення…", "Проверить обновления…", "Check for Updates…"), Some(sel!(checkUpdates:)), ""));
+    m.addItem(&item(mtm, &tr!("Перевіряти оновлення під час запуску", "Проверять обновления при запуске", "Check for Updates at Startup"), Some(sel!(toggleAutoUpdates:)), ""));
     m.addItem(&NSMenuItem::separatorItem(mtm));
     let services = menu(mtm, "Services");
     let it = item(mtm, &tr!("Служби", "Службы", "Services"), None, "");
@@ -231,6 +303,9 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     m.addItem(&item(mtm, &tr!("Нове вікно", "Новое окно", "New Window"), Some(sel!(newWindow:)), "n"));
     m.addItem(&item(mtm, &tr!("Відкрити…", "Открыть…", "Open…"), Some(sel!(openDocument:)), "o"));
     m.addItem(&item(mtm, &tr!("Відкрити за адресою (URL)…", "Открыть по адресу (URL)…", "Open URL…"), Some(sel!(openLocation:)), "O"));
+    let it = item(mtm, &tr!("Нещодавні файли", "Недавние файлы", "Open Recent"), None, "");
+    it.setSubmenu(Some(&crate::nav::recent_menu(mtm)));
+    m.addItem(&it);
     m.addItem(&item(mtm, &tr!("Відкрити текст із буфера обміну", "Открыть текст из буфера обмена", "Open Text from Clipboard"), Some(sel!(pasteFromClipboard:)), ""));
     let enc = menu(mtm, "");
     enc.addItem(&tagged(mtm, &tr!("Автоматично", "Автоматически", "Automatic"), sel!(reopenWithEncoding:), "", -1));
@@ -255,6 +330,10 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     m.addItem(&it);
     m.addItem(&item(mtm, &tr!("Зберегти вибраний вузол…", "Сохранить выбранный узел…", "Save Selected Node…"), Some(sel!(saveNode:)), "S"));
     m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Порівняти з іншим файлом…", "Сравнить с другим файлом…", "Compare with Another File…"), Some(sel!(compareWith:)), "D"));
+    m.addItem(&item(mtm, &tr!("Перевірити за схемою…", "Проверить по схеме…", "Validate Against Schema…"), Some(sel!(validateSchema:)), "V"));
+    m.addItem(&item(mtm, &tr!("Створити схему за файлом…", "Создать схему по файлу…", "Create Schema from File…"), Some(sel!(makeSchema:)), ""));
+    m.addItem(&NSMenuItem::separatorItem(mtm));
     m.addItem(&item(mtm, &tr!("Закрити", "Закрыть", "Close"), Some(sel!(performClose:)), "w"));
     submenu(mtm, &bar, &file_title, &m);
 
@@ -267,17 +346,43 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     m.addItem(&item(mtm, &tr!("Виділити все", "Выделить всё", "Select All"), Some(sel!(selectAll:)), "a"));
     m.addItem(&NSMenuItem::separatorItem(mtm));
     m.addItem(&item(mtm, &tr!("Знайти…", "Найти…", "Find…"), Some(sel!(focusSearch:)), "f"));
+    m.addItem(&item_mod(mtm, &tr!("Знайти і замінити…", "Найти и заменить…", "Find and Replace…"), sel!(toggleReplace:), "f", true, false));
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Режим редагування", "Режим редактирования", "Editing Mode"), Some(sel!(toggleEditing:)), "e"));
+    m.addItem(&item(mtm, &tr!("Записати правку у файл", "Записать правку в файл", "Write Edit to File"), Some(sel!(applyEdit:)), "\r"));
+    m.addItem(&item(mtm, &tr!("Повернути значення", "Вернуть значение", "Revert Value"), Some(sel!(revertEdit:)), ""));
+    m.addItem(&item_mod(mtm, &tr!("Перейменувати…", "Переименовать…", "Rename…"), sel!(renameNode:), "r", true, false));
+    m.addItem(&item(mtm, &tr!("Видалити вузол…", "Удалить узел…", "Delete Node…"), Some(sel!(deleteNode:)), "\u{8}"));
+    m.addItem(&item_mod(mtm, &tr!("Скасувати правку у файлі", "Отменить правку в файле", "Undo File Edit"), sel!(undoEdit:), "z", true, false));
     submenu(mtm, &bar, &edit_title, &m);
 
     // ---- Вид ----
     let view_title = tr!("Вигляд", "Вид", "View");
     let m = menu(mtm, &view_title);
-    m.addItem(&item(mtm, &tr!("Розгорнути все всередині", "Раскрыть всё внутри", "Expand All Inside"), Some(sel!(expandAllInside:)), "e"));
-    m.addItem(&item(mtm, &tr!("Згорнути все", "Свернуть всё", "Collapse All"), Some(sel!(collapseAll:)), "E"));
+    m.addItem(&item_mod(mtm, &tr!("Розгорнути все всередині", "Раскрыть всё внутри", "Expand All Inside"), sel!(expandAllInside:), "e", true, false));
+    m.addItem(&tagged(mtm, &tr!("Згорнути все", "Свернуть всё", "Collapse All"), sel!(expandToLevel:), "0", 0));
+    let lv = menu(mtm, "");
+    for n in 1..=9 {
+        lv.addItem(&tagged(mtm, &tr!("Рівень {n}", "Уровень {n}", "Level {n}"), sel!(expandToLevel:), &n.to_string(), n));
+    }
+    let it = item(mtm, &tr!("Розгорнути до рівня", "Раскрыть до уровня", "Expand to Level"), None, "");
+    it.setSubmenu(Some(&lv));
+    m.addItem(&it);
     m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Перенесення рядків у значенні", "Перенос строк в значении", "Wrap Lines in Value"), Some(sel!(toggleWrap:)), ""));
+    m.addItem(&item(mtm, &tr!("Стежити за файлом (як tail -f)", "Следить за файлом (как tail -f)", "Follow File Changes (like tail -f)"), Some(sel!(toggleWatch:)), "l"));
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Таблиця", "Таблица", "Table"), Some(sel!(showTable:)), "t"));
     m.addItem(&item(mtm, &tr!("Перейти до помилки", "Перейти к ошибке", "Go to Error"), Some(sel!(gotoError:)), "j"));
     m.addItem(&item(mtm, &tr!("Статистика файлу…", "Статистика файла…", "File Statistics…"), Some(sel!(showStats:)), "i"));
     submenu(mtm, &bar, &view_title, &m);
+
+    // ---- Закладки ----
+    let marks_title = tr!("Закладки", "Закладки", "Bookmarks");
+    let m = menu(mtm, &marks_title);
+    crate::nav::fill_marks_menu(mtm, &m);
+    m.setDelegate(Some(ProtocolObject::from_ref(delegate)));
+    submenu(mtm, &bar, &marks_title, &m);
 
     // ---- Окно ----
     let win_title = tr!("Вікно", "Окно", "Window");
@@ -292,6 +397,7 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     // ---- Справка ----
     let help_title = tr!("Довідка", "Справка", "Help");
     let m = menu(mtm, &help_title);
+    m.addItem(&item(mtm, &tr!("Довідка JView: функції та клавіші", "Справка JView: функции и клавиши", "JView Help: Features and Keys"), Some(sel!(showHelp:)), "?"));
     m.addItem(&item(mtm, &tr!("Сайт JView", "Сайт JView", "JView Website"), Some(sel!(openWebsite:)), ""));
     submenu(mtm, &bar, &help_title, &m);
     app.setHelpMenu(Some(&m));
@@ -311,6 +417,6 @@ pub fn run() {
     let app = NSApplication::sharedApplication(mtm);
     let delegate = AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    build_menu(mtm, &app);
+    build_menu(mtm, &app, &delegate);
     app.run();
 }
