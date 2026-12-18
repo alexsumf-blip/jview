@@ -1,0 +1,1201 @@
+//! Окно просмотра: поиск сверху, дерево слева, значение справа,
+//! результаты поиска снизу, строка состояния.
+
+use crate::ui::{self, alert, label, mono, ns, on_main, rect, text_alert};
+use jview_core::outline::{self, Node};
+use jview_core::{search, tr, Document, HitPlace, OpenOptions, Phase, Scope, SearchEnd, SearchOptions, ValueKind};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadOnly};
+use objc2_app_kit::{
+    NSAlert, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlTextEditingDelegate, NSUserInterfaceItemIdentification, NSDragOperation, NSDraggingInfo,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSLineBreakMode, NSModalResponseOK, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate,
+    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle,
+    NSSavePanel, NSScrollView, NSSearchField, NSSplitView, NSSplitViewDividerStyle, NSTableColumn, NSTableView,
+    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTextView, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
+};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSInteger, NSMutableAttributedString, NSNotification, NSObject, NSRange, NSString, NSURL,
+};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub const SAVE_PRETTY: isize = 0;
+pub const SAVE_MINIFY: isize = 1;
+pub const SAVE_AS_IS: isize = 2;
+pub const SAVE_YAML: isize = 3;
+/// XML для JSON-документа, JSON для XML-документа.
+pub const SAVE_OTHER: isize = 9;
+
+const MAX_HITS: usize = 10_000;
+const VALUE_BYTES: usize = 2 << 20;
+const COPY_BYTES: usize = 64 << 20;
+
+// ---------- окна ----------
+
+thread_local! {
+    static VIEWERS: RefCell<Vec<Retained<Viewer>>> = const { RefCell::new(Vec::new()) };
+}
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+
+pub fn count() -> usize {
+    VIEWERS.with(|v| v.borrow().len())
+}
+
+fn by_id(id: usize) -> Option<Retained<Viewer>> {
+    VIEWERS.with(|v| v.borrow().iter().find(|x| x.ivars().id == id).cloned())
+}
+
+/// Пустое (без документа и без работы) окно — сперва активное.
+pub fn find_empty() -> Option<Retained<Viewer>> {
+    VIEWERS.with(|v| {
+        let list = v.borrow();
+        let empty = |x: &&Retained<Viewer>| x.ivars().state.borrow().doc.is_none() && x.ivars().job.borrow().is_none();
+        list.iter().filter(empty).find(|x| x.ui().window.isKeyWindow()).or_else(|| list.iter().find(empty)).cloned()
+    })
+}
+
+// ---------- узел дерева ----------
+
+pub struct ItemIvars {
+    node: Node,
+    label: String,
+    /// Длина «ключ: » в начале подписи (UTF-16), чтобы раскрасить значение.
+    prefix: usize,
+    expandable: bool,
+    /// Тип значения; None — диапазон элементов.
+    kind: Option<ValueKind>,
+    children: RefCell<Option<Vec<Retained<TreeItem>>>>,
+}
+
+define_class!(
+    // SAFETY: NSObject не требует ничего особого от подклассов, Drop не реализован.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ItemIvars]
+    pub struct TreeItem;
+
+    unsafe impl NSObjectProtocol for TreeItem {}
+);
+
+impl TreeItem {
+    fn new(mtm: MainThreadMarker, iv: ItemIvars) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(iv);
+        // SAFETY: init у NSObject.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+fn make_items(mtm: MainThreadMarker, doc: &Document, nodes: Vec<Node>) -> Vec<Retained<TreeItem>> {
+    let v = doc.view();
+    nodes
+        .into_iter()
+        .map(|n| {
+            let label = outline::label(&v, &n);
+            let (prefix, kind) = match &n {
+                Node::Value { child, in_array } => {
+                    let p = if v.idx.xml {
+                        String::new()
+                    } else if let Some(k) = v.key_text(child) {
+                        format!("{k}: ")
+                    } else if *in_array {
+                        format!("[{}] ", child.index)
+                    } else {
+                        String::new()
+                    };
+                    let p = if label.starts_with(&p) { p.encode_utf16().count() } else { 0 };
+                    (p, Some(child.kind))
+                }
+                Node::Group { .. } => (0, None),
+            };
+            let expandable = outline::has_children(&v, &n);
+            TreeItem::new(mtm, ItemIvars { node: n, label, prefix, expandable, kind, children: RefCell::new(None) })
+        })
+        .collect()
+}
+
+fn kind_color(kind: Option<ValueKind>) -> Retained<NSColor> {
+    match kind {
+        None => NSColor::secondaryLabelColor(),
+        Some(ValueKind::String) | Some(ValueKind::Text) | Some(ValueKind::CData) => NSColor::systemGreenColor(),
+        Some(ValueKind::Number) => NSColor::systemBlueColor(),
+        Some(ValueKind::Bool) | Some(ValueKind::Null) => NSColor::systemPurpleColor(),
+        Some(ValueKind::Invalid) => NSColor::systemRedColor(),
+        Some(ValueKind::Attribute) => NSColor::systemOrangeColor(),
+        Some(ValueKind::Comment) | Some(ValueKind::Pi) => NSColor::tertiaryLabelColor(),
+        Some(ValueKind::Object) | Some(ValueKind::Array) | Some(ValueKind::Element) => NSColor::labelColor(),
+    }
+}
+
+// ---------- результаты поиска ----------
+
+pub struct HitsIvars {
+    owner: usize,
+    /// (путь, значение, смещение)
+    rows: RefCell<Vec<(Retained<NSString>, Retained<NSString>, u64)>>,
+}
+
+define_class!(
+    // SAFETY: NSObject не требует ничего особого от подклассов, Drop не реализован.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = HitsIvars]
+    pub struct HitsSource;
+
+    unsafe impl NSObjectProtocol for HitsSource {}
+
+    unsafe impl NSTableViewDataSource for HitsSource {
+        #[unsafe(method(numberOfRowsInTableView:))]
+        fn rows_count(&self, _t: &NSTableView) -> NSInteger {
+            self.ivars().rows.borrow().len() as NSInteger
+        }
+
+        #[unsafe(method_id(tableView:objectValueForTableColumn:row:))]
+        fn value(&self, _t: &NSTableView, col: Option<&NSTableColumn>, row: NSInteger) -> Option<Retained<AnyObject>> {
+            self.cell_value(col, row)
+        }
+    }
+
+    unsafe impl NSControlTextEditingDelegate for HitsSource {}
+
+    unsafe impl NSTableViewDelegate for HitsSource {
+        #[unsafe(method(tableViewSelectionDidChange:))]
+        fn selection_changed(&self, _n: &NSNotification) {
+            if let Some(v) = by_id(self.ivars().owner) {
+                v.hit_selected();
+            }
+        }
+    }
+);
+
+impl HitsSource {
+    fn cell_value(&self, col: Option<&NSTableColumn>, row: NSInteger) -> Option<Retained<AnyObject>> {
+        let rows = self.ivars().rows.borrow();
+        let r = rows.get(row as usize)?;
+        let s = if col.is_some_and(|c| c.identifier().to_string() == "path") { r.0.clone() } else { r.1.clone() };
+        Some(Retained::into_super(Retained::into_super(s)))
+    }
+
+    fn new(mtm: MainThreadMarker, owner: usize) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(HitsIvars { owner, rows: RefCell::new(Vec::new()) });
+        // SAFETY: init у NSObject.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+// ---------- окно просмотра ----------
+
+struct Ui {
+    window: Retained<NSWindow>,
+    search: Retained<NSSearchField>,
+    scope: Retained<NSPopUpButton>,
+    case: Retained<NSButton>,
+    word: Retained<NSButton>,
+    regex: Retained<NSButton>,
+    outline: Retained<NSOutlineView>,
+    path: Retained<NSTextField>,
+    text: Retained<NSTextView>,
+    vsplit: Retained<NSSplitView>,
+    hits: Retained<NSTableView>,
+    hits_src: Retained<HitsSource>,
+    status: Retained<NSTextField>,
+    busy_label: Retained<NSTextField>,
+    progress: Retained<NSProgressIndicator>,
+    cancel: Retained<NSButton>,
+}
+
+#[derive(Default)]
+struct State {
+    doc: Option<Arc<Document>>,
+    path: Option<PathBuf>,
+    encoding: String,
+    zip_entry: String,
+    roots: Vec<Retained<TreeItem>>,
+}
+
+pub struct ViewerIvars {
+    id: usize,
+    ui: OnceCell<Ui>,
+    state: RefCell<State>,
+    /// Флаг отмены текущей долгой операции (None — ничего не идёт).
+    job: RefCell<Option<Arc<AtomicBool>>>,
+    hits_shown: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSObject не требует ничего особого от подклассов, Drop не реализован.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ViewerIvars]
+    pub struct Viewer;
+
+    unsafe impl NSObjectProtocol for Viewer {}
+
+    unsafe impl NSWindowDelegate for Viewer {
+        #[unsafe(method(windowWillClose:))]
+        fn will_close(&self, _n: &NSNotification) {
+            self.cancel_job();
+            let ui = self.ui();
+            // источники данных у таблиц — слабые ссылки: отвязать до удаления
+            // SAFETY: None — допустимое значение.
+            unsafe {
+                ui.outline.setDataSource(None);
+                ui.outline.setDelegate(None);
+                ui.hits.setDataSource(None);
+                ui.hits.setDelegate(None);
+            }
+            ui.window.setDelegate(None);
+            let id = self.ivars().id;
+            // убрать из списка позже: сейчас мы внутри собственного метода
+            on_main(move |_| VIEWERS.with(|v| v.borrow_mut().retain(|x| x.ivars().id != id)));
+        }
+    }
+
+    unsafe impl NSOutlineViewDataSource for Viewer {
+        #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
+        fn children_count(&self, _ov: &NSOutlineView, item: Option<&AnyObject>) -> NSInteger {
+            match item.and_then(|i| i.downcast_ref::<TreeItem>()) {
+                Some(it) => self.children(it).len() as NSInteger,
+                None => self.ivars().state.borrow().roots.len() as NSInteger,
+            }
+        }
+
+        #[unsafe(method_id(outlineView:child:ofItem:))]
+        fn child(&self, _ov: &NSOutlineView, index: NSInteger, item: Option<&AnyObject>) -> Retained<AnyObject> {
+            let it = match item.and_then(|i| i.downcast_ref::<TreeItem>()) {
+                Some(it) => self.children(it)[index as usize].clone(),
+                None => self.ivars().state.borrow().roots[index as usize].clone(),
+            };
+            Retained::into_super(Retained::into_super(it))
+        }
+
+        #[unsafe(method(outlineView:isItemExpandable:))]
+        fn expandable(&self, _ov: &NSOutlineView, item: &AnyObject) -> bool {
+            item.downcast_ref::<TreeItem>().is_some_and(|it| it.ivars().expandable)
+        }
+    }
+
+    unsafe impl NSControlTextEditingDelegate for Viewer {}
+
+    unsafe impl NSOutlineViewDelegate for Viewer {
+        #[unsafe(method_id(outlineView:viewForTableColumn:item:))]
+        fn cell(&self, ov: &NSOutlineView, _col: Option<&NSTableColumn>, item: &AnyObject) -> Option<Retained<NSView>> {
+            self.make_cell(ov, item)
+        }
+
+        #[unsafe(method(outlineViewSelectionDidChange:))]
+        fn selection_changed(&self, _n: &NSNotification) {
+            self.show_selected();
+        }
+    }
+
+    // перетаскивание файлов на окно (окно передаёт эти вызовы делегату)
+    impl Viewer {
+        #[unsafe(method(draggingEntered:))]
+        fn drag_entered(&self, _info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn drag_perform(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            self.drop_files(info)
+        }
+    }
+
+    // команды меню и кнопок
+    impl Viewer {
+        #[unsafe(method(find:))]
+        fn find_action(&self, _sender: Option<&AnyObject>) {
+            self.run_search();
+        }
+
+        #[unsafe(method(cancelJob:))]
+        fn cancel_action(&self, _sender: Option<&AnyObject>) {
+            self.cancel_job();
+        }
+
+        #[unsafe(method(focusSearch:))]
+        fn focus_search(&self, _sender: Option<&AnyObject>) {
+            let ui = self.ui();
+            ui.window.makeFirstResponder(Some(&ui.search));
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy(&self, _sender: Option<&AnyObject>) {
+            let Some((doc, it)) = self.selected() else { return };
+            match outline::copy_text(&doc.view(), &it.ivars().node, COPY_BYTES) {
+                Some(t) => set_clipboard(&t),
+                None => alert(
+                    self.mtm(),
+                    &tr!("Занадто велике значення", "Слишком большое значение", "Value is too large"),
+                    &tr!(
+                        "Збережіть вузол у файл: Файл → Зберегти вибраний вузол.",
+                        "Сохраните узел в файл: Файл → Сохранить выбранный узел.",
+                        "Save the node to a file: File → Save Selected Node."
+                    ),
+                    false,
+                ),
+            }
+        }
+
+        #[unsafe(method(copyPath:))]
+        fn copy_path(&self, _sender: Option<&AnyObject>) {
+            if let Some((doc, it)) = self.selected() {
+                set_clipboard(&outline::node_path(&doc.view(), &it.ivars().node));
+            }
+        }
+
+        #[unsafe(method(reloadFile:))]
+        fn reload_file(&self, _sender: Option<&AnyObject>) {
+            let st = self.ivars().state.borrow();
+            let Some(p) = st.path.clone() else { return };
+            let (e, z) = (st.encoding.clone(), st.zip_entry.clone());
+            drop(st);
+            self.load(p, e, z);
+        }
+
+        #[unsafe(method(reopenWithEncoding:))]
+        fn reopen_encoding(&self, sender: Option<&AnyObject>) {
+            let tag = sender.and_then(|s| s.downcast_ref::<objc2_app_kit::NSMenuItem>()).map_or(-1, |m| m.tag());
+            let enc = if tag < 0 { String::new() } else { jview_core::encoding::COMMON_LABELS.get(tag as usize).map_or(String::new(), |s| s.to_string()) };
+            let st = self.ivars().state.borrow();
+            let Some(p) = st.path.clone() else { return };
+            let z = st.zip_entry.clone();
+            drop(st);
+            self.load(p, enc, z);
+        }
+
+        #[unsafe(method(saveAs:))]
+        fn save_as(&self, sender: Option<&AnyObject>) {
+            let tag = sender.and_then(|s| s.downcast_ref::<objc2_app_kit::NSMenuItem>()).map_or(SAVE_PRETTY, |m| m.tag());
+            self.save(tag, false);
+        }
+
+        #[unsafe(method(saveNode:))]
+        fn save_node(&self, _sender: Option<&AnyObject>) {
+            self.save(SAVE_PRETTY, true);
+        }
+
+        #[unsafe(method(expandAllInside:))]
+        fn expand_all(&self, _sender: Option<&AnyObject>) {
+            let ui = self.ui();
+            let row = ui.outline.selectedRow();
+            if row < 0 {
+                return;
+            }
+            // не больше разумного: огромные массивы разбиты на диапазоны
+            if let Some(obj) = ui.outline.itemAtRow(row) {
+                // SAFETY: элемент получен из этого же дерева.
+                unsafe { ui.outline.expandItem_expandChildren(Some(&obj), true) };
+            }
+        }
+
+        #[unsafe(method(collapseAll:))]
+        fn collapse_all(&self, _sender: Option<&AnyObject>) {
+            // SAFETY: None — все элементы.
+            unsafe { self.ui().outline.collapseItem_collapseChildren(None, true) };
+        }
+
+        #[unsafe(method(gotoError:))]
+        fn goto_error(&self, _sender: Option<&AnyObject>) {
+            let Some(doc) = self.doc() else { return };
+            let off = doc.index.error.as_ref().map(|e| e.offset).or_else(|| doc.repairs.first().map(|f| f.at));
+            match off {
+                Some(o) => self.reveal(o),
+                None => alert(self.mtm(), &tr!("Помилок немає", "Ошибок нет", "No errors"), "", false),
+            }
+        }
+
+        #[unsafe(method(showStats:))]
+        fn show_stats(&self, _sender: Option<&AnyObject>) {
+            let Some(doc) = self.doc() else { return };
+            self.start_job(
+                tr!("Статистика…", "Статистика…", "Statistics…"),
+                move |progress| jview_core::stats::compute(&doc.view(), &mut |d, t| progress("", d, t)).map(|s| jview_core::stats::report(&s)),
+                |v, r: Option<String>| {
+                    if let Some(text) = r {
+                        text_alert(v.mtm(), &tr!("Статистика файлу", "Статистика файла", "File statistics"), &text);
+                    }
+                },
+            );
+        }
+    }
+);
+
+fn set_clipboard(text: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: NSPasteboardTypeString — константа AppKit.
+    pb.setString_forType(&ns(text), unsafe { NSPasteboardTypeString });
+}
+
+/// Флажок с подписью.
+fn checkbox(mtm: MainThreadMarker, title: &str) -> Retained<NSButton> {
+    // SAFETY: без цели и действия.
+    unsafe { NSButton::checkboxWithTitle_target_action(&ns(title), None, None, mtm) }
+}
+
+fn phase_name(p: Phase) -> String {
+    match p {
+        Phase::Detecting => tr!("Визначення кодування…", "Определение кодировки…", "Detecting encoding…"),
+        Phase::Decoding => tr!("Перекодування…", "Перекодирование…", "Converting encoding…"),
+        Phase::Indexing => tr!("Індексування…", "Индексирование…", "Indexing…"),
+        Phase::Unpacking => tr!("Розпакування…", "Распаковка…", "Unpacking…"),
+        Phase::Converting => tr!("Переведення в JSON…", "Перевод в JSON…", "Converting to JSON…"),
+        Phase::Repairing => tr!("Виправлення помилок…", "Исправление ошибок…", "Repairing…"),
+    }
+}
+
+enum Loaded {
+    Ok(Arc<Document>),
+    Zip(Vec<String>),
+    Failed(String),
+    Cancelled,
+}
+
+impl Viewer {
+    fn make_cell(&self, ov: &NSOutlineView, item: &AnyObject) -> Option<Retained<NSView>> {
+        let it = item.downcast_ref::<TreeItem>()?;
+        let id = ns("cell");
+        // SAFETY: owner = None.
+        let tf = unsafe { ov.makeViewWithIdentifier_owner(&id, None) }
+            .and_then(|v| v.downcast::<NSTextField>().ok())
+            .unwrap_or_else(|| {
+                let tf = label(self.mtm(), "");
+                tf.setIdentifier(Some(&id));
+                tf.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+                tf.setFont(Some(&mono(12.0)));
+                tf
+            });
+        let iv = it.ivars();
+        let s = NSMutableAttributedString::from_nsstring(&ns(&iv.label));
+        let total = s.length();
+        let prefix = iv.prefix.min(total);
+        // SAFETY: атрибуты шрифта (NSFont) и цвета (NSColor), диапазоны внутри строки.
+        unsafe {
+            s.addAttribute_value_range(NSFontAttributeName, &mono(12.0), NSRange::new(0, total));
+            s.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::labelColor(), NSRange::new(0, prefix));
+            s.addAttribute_value_range(NSForegroundColorAttributeName, &kind_color(iv.kind), NSRange::new(prefix, total - prefix));
+        }
+        tf.setAttributedStringValue(&s);
+        Some(Retained::into_super(Retained::into_super(tf)))
+    }
+
+    fn drop_files(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+        let pb = info.draggingPasteboard();
+        let classes = NSArray::from_slice(&[NSURL::class()]);
+        // SAFETY: просим только NSURL.
+        let Some(objs) = (unsafe { pb.readObjectsForClasses_options(&classes, None) }) else { return false };
+        let paths: Vec<PathBuf> = objs
+            .iter()
+            .filter_map(|o| o.downcast::<NSURL>().ok())
+            .filter_map(|u| u.path().map(|p| PathBuf::from(p.to_string())))
+            .collect();
+        let mut first = true;
+        for p in paths {
+            if first && self.ivars().job.borrow().is_none() {
+                self.load(p, String::new(), String::new());
+            } else {
+                crate::app::open_path(self.mtm(), p);
+            }
+            first = false;
+        }
+        true
+    }
+
+    fn ui(&self) -> &Ui {
+        self.ivars().ui.get().expect("окно создано")
+    }
+
+    fn doc(&self) -> Option<Arc<Document>> {
+        self.ivars().state.borrow().doc.clone()
+    }
+
+    /// Новое пустое окно.
+    pub fn create(mtm: MainThreadMarker) -> Retained<Viewer> {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let this = Self::alloc(mtm).set_ivars(ViewerIvars {
+            id,
+            ui: OnceCell::new(),
+            state: RefCell::new(State::default()),
+            job: RefCell::new(None),
+            hits_shown: Cell::new(false),
+        });
+        // SAFETY: init у NSObject.
+        let this: Retained<Viewer> = unsafe { msg_send![super(this), init] };
+        this.build(mtm);
+        VIEWERS.with(|v| v.borrow_mut().push(this.clone()));
+        this
+    }
+
+    fn build(&self, mtm: MainThreadMarker) {
+        use NSAutoresizingMaskOptions as M;
+        let (w, h) = (1100.0, 720.0);
+        let (top_h, bottom_h) = (40.0, 28.0);
+
+        // SAFETY: окно не освобождается само при закрытии (setReleasedWhenClosed(false) ниже).
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect(0.0, 0.0, w, h),
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        // SAFETY: окно хранится в Ui, пока жив Viewer.
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(&ns("JView"));
+        window.setContentMinSize(objc2_foundation::NSSize::new(600.0, 400.0));
+        let content = window.contentView().expect("contentView");
+        let target: &AnyObject = self.as_ref();
+
+        // ---- поиск ----
+        let y = h - top_h + 8.0;
+        let right = 470.0;
+        let search = NSSearchField::new(mtm);
+        search.setFrame(rect(10.0, y, w - right - 20.0, 24.0));
+        search.setAutoresizingMask(M::ViewWidthSizable | M::ViewMinYMargin);
+        search.setPlaceholderString(Some(&ns(&tr!(
+            "Пошук: текст, regex або запит $.users[*].name / //item",
+            "Поиск: текст, regex или запрос $.users[*].name / //item",
+            "Search: text, regex or query $.users[*].name / //item"
+        ))));
+        search.setSendsWholeSearchString(true);
+        // SAFETY: действие find: реализовано в Viewer.
+        unsafe {
+            search.setTarget(Some(target));
+            search.setAction(Some(sel!(find:)));
+        }
+        content.addSubview(&search);
+
+        let mut x = w - right;
+        let scope = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(x, y - 1.0, 150.0, 26.0), false);
+        for t in [
+            tr!("Скрізь", "Везде", "Everywhere"),
+            tr!("Ключі", "Ключи", "Keys"),
+            tr!("Значення", "Значения", "Values"),
+            tr!("Запит JSONPath/XPath", "Запрос JSONPath/XPath", "JSONPath/XPath query"),
+        ] {
+            scope.addItemWithTitle(&ns(&t));
+        }
+        scope.setAutoresizingMask(M::ViewMinXMargin | M::ViewMinYMargin);
+        content.addSubview(&scope);
+        x += 158.0;
+
+        let case = checkbox(mtm, &tr!("Аа", "Аа", "Aa"));
+        case.setToolTip(Some(&ns(&tr!("Враховувати регістр", "Учитывать регистр", "Match case"))));
+        let word = checkbox(mtm, &tr!("Слово", "Слово", "Word"));
+        word.setToolTip(Some(&ns(&tr!("Ціле слово", "Целое слово", "Whole word"))));
+        let regex = checkbox(mtm, ".*");
+        regex.setToolTip(Some(&ns(&tr!("Регулярний вираз", "Регулярное выражение", "Regular expression"))));
+        for (cb, cw) in [(&case, 52.0), (&word, 70.0), (&regex, 48.0)] {
+            cb.setFrame(rect(x, y + 2.0, cw, 20.0));
+            cb.setAutoresizingMask(M::ViewMinXMargin | M::ViewMinYMargin);
+            content.addSubview(cb);
+            x += cw + 4.0;
+        }
+        // SAFETY: действие find: реализовано в Viewer.
+        let find = unsafe { NSButton::buttonWithTitle_target_action(&ns(&tr!("Знайти", "Найти", "Find")), Some(target), Some(sel!(find:)), mtm) };
+        find.setFrame(rect(w - 10.0 - 80.0, y - 2.0, 80.0, 28.0));
+        find.setBezelStyle(NSBezelStyle::Push);
+        find.setAutoresizingMask(M::ViewMinXMargin | M::ViewMinYMargin);
+        content.addSubview(&find);
+
+        // ---- середина: дерево | значение, снизу результаты поиска ----
+        let mid_h = h - top_h - bottom_h;
+        let vsplit = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), rect(0.0, bottom_h, w, mid_h));
+        vsplit.setVertical(false);
+        vsplit.setDividerStyle(NSSplitViewDividerStyle::Thin);
+        vsplit.setAutoresizingMask(M::ViewWidthSizable | M::ViewHeightSizable);
+
+        let hsplit = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), rect(0.0, 0.0, w, mid_h));
+        hsplit.setVertical(true);
+        hsplit.setDividerStyle(NSSplitViewDividerStyle::Thin);
+
+        // дерево
+        let tree_w = 460.0;
+        let tree_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, tree_w, mid_h));
+        tree_scroll.setHasVerticalScroller(true);
+        tree_scroll.setAutohidesScrollers(true);
+        let outline = NSOutlineView::initWithFrame(NSOutlineView::alloc(mtm), rect(0.0, 0.0, tree_w, mid_h));
+        let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns("tree"));
+        col.setWidth(tree_w - 20.0);
+        outline.addTableColumn(&col);
+        // SAFETY: колонка добавлена в это дерево.
+        unsafe { outline.setOutlineTableColumn(Some(&col)) };
+        outline.setHeaderView(None);
+        outline.setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::FirstColumnOnlyAutoresizingStyle);
+        outline.setRowHeight(20.0);
+        outline.setAutoresizesOutlineColumn(false);
+        // SAFETY: Viewer живёт дольше таблицы (отвязывается в windowWillClose).
+        unsafe {
+            outline.setDataSource(Some(ProtocolObject::from_ref(self)));
+            outline.setDelegate(Some(ProtocolObject::from_ref(self)));
+        }
+        tree_scroll.setDocumentView(Some(&outline));
+        hsplit.addSubview(&tree_scroll);
+
+        // значение: путь и описание сверху, текст ниже
+        let vw = w - tree_w - 1.0;
+        let right_panel = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, vw, mid_h));
+        let path = label(mtm, "");
+        path.setFrame(rect(8.0, mid_h - 44.0, vw - 16.0, 40.0));
+        path.setAutoresizingMask(M::ViewWidthSizable | M::ViewMinYMargin);
+        path.setSelectable(true);
+        path.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        path.setMaximumNumberOfLines(2);
+        path.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        right_panel.addSubview(&path);
+        let text_scroll = NSTextView::scrollableTextView(mtm);
+        text_scroll.setFrame(rect(0.0, 0.0, vw, mid_h - 48.0));
+        text_scroll.setAutoresizingMask(M::ViewWidthSizable | M::ViewHeightSizable);
+        let text = ui::text_view_of(&text_scroll).expect("NSTextView");
+        text.setEditable(false);
+        text.setRichText(false);
+        text.setFont(Some(&mono(12.0)));
+        text.setTextContainerInset(objc2_foundation::NSSize::new(6.0, 6.0));
+        right_panel.addSubview(&text_scroll);
+        hsplit.addSubview(&right_panel);
+        vsplit.addSubview(&hsplit);
+
+        // результаты поиска
+        let hits_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, w, 0.0));
+        hits_scroll.setHasVerticalScroller(true);
+        hits_scroll.setAutohidesScrollers(true);
+        let hits = NSTableView::initWithFrame(NSTableView::alloc(mtm), rect(0.0, 0.0, w, 200.0));
+        for (ident, title, width) in [("path", tr!("Шлях", "Путь", "Path"), 380.0), ("value", tr!("Значення", "Значение", "Value"), 680.0)] {
+            let c = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns(ident));
+            c.setTitle(&ns(&title));
+            c.setWidth(width);
+            hits.addTableColumn(&c);
+        }
+        hits.setUsesAlternatingRowBackgroundColors(true);
+        hits.setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::LastColumnOnlyAutoresizingStyle);
+        let hits_src = HitsSource::new(mtm, self.ivars().id);
+        // SAFETY: HitsSource хранится в Ui, отвязывается в windowWillClose.
+        unsafe {
+            hits.setDataSource(Some(ProtocolObject::from_ref(&*hits_src)));
+            hits.setDelegate(Some(ProtocolObject::from_ref(&*hits_src)));
+        }
+        hits_scroll.setDocumentView(Some(&hits));
+        vsplit.addSubview(&hits_scroll);
+        content.addSubview(&vsplit);
+
+        // ---- строка состояния ----
+        let status = label(
+            mtm,
+            &tr!(
+                "Відкрийте файл (⌘O) або перетягніть його у вікно",
+                "Откройте файл (⌘O) или перетащите его в окно",
+                "Open a file (⌘O) or drop it onto the window"
+            ),
+        );
+        status.setFrame(rect(10.0, 5.0, w - 20.0, 18.0));
+        status.setAutoresizingMask(M::ViewWidthSizable | M::ViewMaxYMargin);
+        status.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        status.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        content.addSubview(&status);
+
+        let busy_label = label(mtm, "");
+        busy_label.setFrame(rect(10.0, 5.0, w - 320.0, 18.0));
+        busy_label.setAutoresizingMask(M::ViewWidthSizable | M::ViewMaxYMargin);
+        busy_label.setHidden(true);
+        content.addSubview(&busy_label);
+        let progress = NSProgressIndicator::initWithFrame(NSProgressIndicator::alloc(mtm), rect(w - 300.0, 6.0, 200.0, 16.0));
+        progress.setStyle(NSProgressIndicatorStyle::Bar);
+        progress.setIndeterminate(false);
+        progress.setMinValue(0.0);
+        progress.setMaxValue(1.0);
+        progress.setAutoresizingMask(M::ViewMinXMargin | M::ViewMaxYMargin);
+        progress.setHidden(true);
+        content.addSubview(&progress);
+        // SAFETY: действие cancelJob: реализовано в Viewer.
+        let cancel = unsafe { NSButton::buttonWithTitle_target_action(&ns(&tr!("Скасувати", "Отмена", "Cancel")), Some(target), Some(sel!(cancelJob:)), mtm) };
+        cancel.setFrame(rect(w - 92.0, 1.0, 84.0, 26.0));
+        cancel.setAutoresizingMask(M::ViewMinXMargin | M::ViewMaxYMargin);
+        cancel.setHidden(true);
+        content.addSubview(&cancel);
+
+        // перетаскивание файлов
+        // SAFETY: NSPasteboardTypeFileURL — константа AppKit.
+        window.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
+        window.setDelegate(Some(ProtocolObject::from_ref(self)));
+
+        let _ = self.ivars().ui.set(Ui {
+            window,
+            search,
+            scope,
+            case,
+            word,
+            regex,
+            outline,
+            path,
+            text,
+            vsplit,
+            hits,
+            hits_src,
+            status,
+            busy_label,
+            progress,
+            cancel,
+        });
+
+        // каскадом от последнего окна
+        let ui = self.ui();
+        let last = VIEWERS.with(|v| v.borrow().last().map(|x| x.ui().window.frame()));
+        match last {
+            Some(f) => {
+                let p = objc2_foundation::NSPoint::new(f.origin.x, f.origin.y + f.size.height);
+                ui.window.cascadeTopLeftFromPoint(ui.window.cascadeTopLeftFromPoint(p));
+            }
+            None => ui.window.center(),
+        }
+        ui.window.makeKeyAndOrderFront(None);
+        // делители: дерево слева, результаты поиска скрыты
+        hsplit.setPosition_ofDividerAtIndex(tree_w, 0);
+        ui.vsplit.setPosition_ofDividerAtIndex(ui.vsplit.frame().size.height, 0);
+    }
+
+    // ---------- долгие операции ----------
+
+    /// Запустить `work` в фоновом потоке. `work` получает функцию прогресса
+    /// (сделано, всего) → продолжать?; `done` вызывается в главном потоке.
+    fn start_job<T: Send + 'static>(
+        &self,
+        title: String,
+        work: impl FnOnce(&mut dyn FnMut(&str, u64, u64) -> bool) -> T + Send + 'static,
+        done: fn(&Viewer, T),
+    ) -> bool {
+        if self.ivars().job.borrow().is_some() {
+            objc2_app_kit::NSBeep();
+            return false;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.ivars().job.borrow_mut() = Some(cancel.clone());
+        self.show_busy(&title, 0.0);
+        let id = self.ivars().id;
+        std::thread::spawn(move || {
+            let shown = Mutex::new((title, -1i64));
+            let mut progress = |phase: &str, d: u64, t: u64| {
+                let pct = if t > 0 { (d.min(t) * 100 / t) as i64 } else { 0 };
+                let mut s = shown.lock().unwrap();
+                let renamed = !phase.is_empty() && s.0 != phase;
+                if renamed {
+                    s.0 = phase.to_string();
+                }
+                if s.1 != pct || renamed {
+                    s.1 = pct;
+                    let title = s.0.clone();
+                    on_main(move |_| {
+                        if let Some(v) = by_id(id) {
+                            v.show_busy(&title, pct as f64 / 100.0);
+                        }
+                    });
+                }
+                !cancel.load(Ordering::Relaxed)
+            };
+            let r = work(&mut progress);
+            on_main(move |_| {
+                if let Some(v) = by_id(id) {
+                    *v.ivars().job.borrow_mut() = None;
+                    v.hide_busy();
+                    done(&v, r);
+                }
+            });
+        });
+        true
+    }
+
+    fn cancel_job(&self) {
+        if let Some(c) = self.ivars().job.borrow().as_ref() {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn show_busy(&self, title: &str, frac: f64) {
+        let ui = self.ui();
+        ui.busy_label.setStringValue(&ns(title));
+        ui.progress.setDoubleValue(frac);
+        ui.status.setHidden(true);
+        ui.busy_label.setHidden(false);
+        ui.progress.setHidden(false);
+        ui.cancel.setHidden(false);
+    }
+
+    fn hide_busy(&self) {
+        let ui = self.ui();
+        ui.status.setHidden(false);
+        ui.busy_label.setHidden(true);
+        ui.progress.setHidden(true);
+        ui.cancel.setHidden(true);
+    }
+
+    // ---------- открытие ----------
+
+    pub fn load(&self, path: PathBuf, encoding: String, zip_entry: String) {
+        let (p, e, z) = (path.clone(), encoding.clone(), zip_entry.clone());
+        let started = self.start_job(
+            tr!("Відкриття…", "Открытие…", "Opening…"),
+            move |progress| {
+                let opts = OpenOptions {
+                    encoding: (!e.is_empty()).then(|| e.clone()),
+                    temp_dir: None,
+                    zip_entry: (!z.is_empty()).then(|| z.clone()),
+                };
+                let r = Document::open(&p, &opts, &mut |ph, d, t| progress(&phase_name(ph), d, t));
+                let r = match r {
+                    Ok(doc) => Loaded::Ok(Arc::new(doc)),
+                    Err(jview_core::OpenError::ChooseEntry(list)) => Loaded::Zip(list),
+                    Err(jview_core::OpenError::Cancelled) => Loaded::Cancelled,
+                    Err(e) => Loaded::Failed(e.to_string()),
+                };
+                (p, e, z, r)
+            },
+            |v, (path, encoding, zip_entry, r)| v.loaded(path, encoding, zip_entry, r),
+        );
+        if !started {
+            // окно занято — открыть в новом
+            Viewer::create(self.mtm()).load(path, encoding, zip_entry);
+        }
+    }
+
+    fn loaded(&self, path: PathBuf, encoding: String, zip_entry: String, r: Loaded) {
+        let mtm = self.mtm();
+        let doc = match r {
+            Loaded::Ok(d) => d,
+            Loaded::Cancelled => return,
+            Loaded::Failed(msg) => {
+                alert(mtm, &tr!("Не вдалося відкрити файл", "Не удалось открыть файл", "Cannot open the file"), &format!("{}\n\n{msg}", path.display()), true);
+                return;
+            }
+            Loaded::Zip(list) => {
+                if let Some(entry) = choose_entry(mtm, &list) {
+                    self.load(path, encoding, entry);
+                }
+                return;
+            }
+        };
+        let ui = self.ui();
+        let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        ui.window.setTitle(&ns(&name));
+        ui.window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy()))));
+        let top = outline::top_level(&doc.view());
+        let main_root = outline::main_root(&doc.view(), &top);
+        let single = top.len() == 1;
+        let roots = make_items(mtm, &doc, top);
+        {
+            let mut st = self.ivars().state.borrow_mut();
+            st.doc = Some(doc.clone());
+            st.path = Some(path);
+            st.encoding = encoding;
+            st.zip_entry = zip_entry;
+            st.roots = roots.clone();
+        }
+        ui.hits_src.ivars().rows.borrow_mut().clear();
+        ui.hits.reloadData();
+        self.set_hits_visible(false);
+        ui.outline.reloadData();
+        let open = main_root.or(if single { Some(0) } else { None });
+        if let Some(i) = open.and_then(|i| roots.get(i)) {
+            // SAFETY: элемент — TreeItem из этого же дерева.
+            unsafe { ui.outline.expandItem(Some(i)) };
+        }
+        ui.status.setStringValue(&ns(&status_text(&doc)));
+        if let Some(first) = roots.first() {
+            // SAFETY: элемент — TreeItem из этого же дерева.
+            let row = unsafe { ui.outline.rowForItem(Some(first)) };
+            if row >= 0 {
+                self.select_row(row);
+            }
+        }
+        if doc.index.error.is_some() {
+            ui.text.setString(&ns(&error_text(&doc)));
+        }
+        ui.window.makeFirstResponder(Some(&ui.outline));
+    }
+
+    fn children(&self, it: &TreeItem) -> Vec<Retained<TreeItem>> {
+        if let Some(c) = it.ivars().children.borrow().as_ref() {
+            return c.clone();
+        }
+        let Some(doc) = self.doc() else { return Vec::new() };
+        let kids = outline::expand(&doc.view(), &it.ivars().node);
+        let items = make_items(self.mtm(), &doc, kids);
+        *it.ivars().children.borrow_mut() = Some(items.clone());
+        items
+    }
+
+    fn selected(&self) -> Option<(Arc<Document>, Retained<TreeItem>)> {
+        let ui = self.ui();
+        let row = ui.outline.selectedRow();
+        if row < 0 {
+            return None;
+        }
+        let it = ui.outline.itemAtRow(row)?.downcast::<TreeItem>().ok()?;
+        Some((self.doc()?, it))
+    }
+
+    fn show_selected(&self) {
+        let ui = self.ui();
+        let Some((doc, it)) = self.selected() else {
+            ui.path.setStringValue(&ns(""));
+            ui.text.setString(&ns(""));
+            return;
+        };
+        let v = doc.view();
+        let n = &it.ivars().node;
+        ui.path.setStringValue(&ns(&format!("{}\n{}", outline::node_path(&v, n), outline::describe(&v, n))));
+        ui.text.setString(&ns(&outline::value_text_ex(&v, n, VALUE_BYTES, true)));
+        ui.text.scrollRangeToVisible(NSRange::new(0, 0));
+    }
+
+    fn select_row(&self, row: NSInteger) {
+        let ui = self.ui();
+        let set = objc2_foundation::NSIndexSet::indexSetWithIndex(row as usize);
+        ui.outline.selectRowIndexes_byExtendingSelection(&set, false);
+        ui.outline.scrollRowToVisible(row);
+    }
+
+    /// Раскрыть дерево до узла со смещением `off` и выделить его.
+    fn reveal(&self, off: u64) {
+        let Some(doc) = self.doc() else { return };
+        let pos = outline::reveal_positions(&doc.view(), off);
+        let ui = self.ui();
+        let mut list = self.ivars().state.borrow().roots.clone();
+        let mut target = None;
+        for (i, p) in pos.iter().enumerate() {
+            let Some(it) = list.get(*p).cloned() else { break };
+            if i + 1 < pos.len() {
+                // SAFETY: элемент — TreeItem из этого же дерева.
+                unsafe { ui.outline.expandItem(Some(&it)) };
+                list = self.children(&it);
+            }
+            target = Some(it);
+        }
+        if let Some(it) = target {
+            // SAFETY: элемент — TreeItem из этого же дерева.
+            let row = unsafe { ui.outline.rowForItem(Some(&it)) };
+            if row >= 0 {
+                self.select_row(row);
+            }
+        }
+    }
+
+    // ---------- поиск ----------
+
+    fn set_hits_visible(&self, show: bool) {
+        let ui = self.ui();
+        if self.ivars().hits_shown.get() == show {
+            return;
+        }
+        self.ivars().hits_shown.set(show);
+        let h = ui.vsplit.frame().size.height;
+        ui.vsplit.setPosition_ofDividerAtIndex(if show { (h * 0.68).round() } else { h }, 0);
+    }
+
+    fn run_search(&self) {
+        let ui = self.ui();
+        let Some(doc) = self.doc() else { return };
+        let pattern = ui.search.stringValue().to_string();
+        if pattern.trim().is_empty() {
+            ui.hits_src.ivars().rows.borrow_mut().clear();
+            ui.hits.reloadData();
+            self.set_hits_visible(false);
+            return;
+        }
+        let on = |b: &NSButton| b.state() == objc2_app_kit::NSControlStateValueOn;
+        let opts = SearchOptions {
+            pattern,
+            regex: on(&ui.regex),
+            case_sensitive: on(&ui.case),
+            whole_word: on(&ui.word),
+            scope: match ui.scope.indexOfSelectedItem() {
+                1 => Scope::Keys,
+                2 => Scope::Values,
+                3 => Scope::Query,
+                _ => Scope::All,
+            },
+            max_results: MAX_HITS,
+        };
+        if let Err(e) = search::check(&opts, doc.index.xml) {
+            alert(self.mtm(), &tr!("Помилка в запиті", "Ошибка в запросе", "Query error"), &e.to_string(), true);
+            return;
+        }
+        self.start_job(
+            tr!("Пошук…", "Поиск…", "Searching…"),
+            move |progress| {
+                let v = doc.view();
+                let mut hits = Vec::new();
+                let r = search::search(&v, &opts, 0, &mut |d, t| progress("", d, t), &mut |h| hits.push(h));
+                let rows: Vec<(String, String, u64)> = hits
+                    .into_iter()
+                    .map(|hit| {
+                        let loc = hit.location.clone().unwrap_or_else(|| v.locate(hit.offset));
+                        let path = v.path_string(&loc.path);
+                        let preview = match (loc.place, loc.path.last()) {
+                            (HitPlace::Key, Some(ch)) => format!("{}: {}", v.key_text(ch).unwrap_or_default(), v.preview(ch, 200)),
+                            (_, Some(ch)) => v.preview(ch, 200),
+                            _ => String::new(),
+                        };
+                        (path, preview.replace(['\t', '\n', '\r'], " "), hit.offset)
+                    })
+                    .collect();
+                (r.map_err(|e| e.to_string()), rows)
+            },
+            |v, (r, rows)| v.search_done(r, rows),
+        );
+    }
+
+    fn search_done(&self, r: Result<SearchEnd, String>, rows: Vec<(String, String, u64)>) {
+        let ui = self.ui();
+        let n = rows.len();
+        *ui.hits_src.ivars().rows.borrow_mut() = rows.into_iter().map(|(p, v, o)| (ns(&p), ns(&v), o)).collect();
+        ui.hits.reloadData();
+        let note = match &r {
+            Err(e) => {
+                alert(self.mtm(), &tr!("Помилка пошуку", "Ошибка поиска", "Search error"), e, true);
+                return;
+            }
+            Ok(SearchEnd::Limit(_)) => tr!(" (показано перші {MAX_HITS})", " (показаны первые {MAX_HITS})", " (first {MAX_HITS} shown)"),
+            Ok(SearchEnd::Cancelled) => tr!(" (пошук перервано)", " (поиск прерван)", " (search cancelled)"),
+            Ok(SearchEnd::Finished) => String::new(),
+        };
+        let doc_status = self.doc().map(|d| status_text(&d)).unwrap_or_default();
+        ui.status.setStringValue(&ns(&format!("{}{note} · {doc_status}", tr!("Знайдено: {n}", "Найдено: {n}", "Found: {n}"))));
+        self.set_hits_visible(true);
+        if n > 0 {
+            let set = objc2_foundation::NSIndexSet::indexSetWithIndex(0);
+            ui.hits.selectRowIndexes_byExtendingSelection(&set, false);
+        } else {
+            objc2_app_kit::NSBeep();
+        }
+    }
+
+    pub fn hit_selected(&self) {
+        let ui = self.ui();
+        let row = ui.hits.selectedRow();
+        if row < 0 {
+            return;
+        }
+        let off = ui.hits_src.ivars().rows.borrow().get(row as usize).map(|r| r.2);
+        if let Some(off) = off {
+            self.reveal(off);
+        }
+    }
+
+    // ---------- сохранение ----------
+
+    fn save(&self, tag: isize, node: bool) {
+        let mtm = self.mtm();
+        let Some(doc) = self.doc() else { return };
+        let item = if node {
+            match self.selected() {
+                Some((_, it)) => Some(it.ivars().node.clone()),
+                None => return,
+            }
+        } else {
+            None
+        };
+        let code = match tag {
+            SAVE_OTHER if doc.index.xml => 5,
+            SAVE_OTHER => 4,
+            t => t as i32,
+        };
+        let mode = jview_core::export::ExportMode::from_code(code);
+        let src = doc.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "data.json".into());
+        let name = jview_core::export::suggested_name(&src, mode, doc.index.xml);
+        let panel = NSSavePanel::savePanel(mtm);
+        panel.setNameFieldStringValue(&ns(&name));
+        if panel.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(dest) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) else { return };
+        self.start_job(
+            tr!("Збереження…", "Сохранение…", "Saving…"),
+            move |progress| {
+                let v = doc.view();
+                let r = (|| -> std::io::Result<bool> {
+                    let f = std::fs::File::create(&dest)?;
+                    let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
+                    let mut p = |d: u64, t: u64| progress("", d, t);
+                    let done = match &item {
+                        Some(n) => jview_core::export::export_node(&v, n, mode, &mut w, &mut p)?,
+                        None => jview_core::export::export_document(&v, mode, &mut w, &mut p)?,
+                    };
+                    std::io::Write::flush(&mut w)?;
+                    Ok(done)
+                })();
+                if !matches!(r, Ok(true)) {
+                    let _ = std::fs::remove_file(&dest);
+                }
+                (dest, r.map_err(|e| e.to_string()))
+            },
+            |v, (dest, r)| match r {
+                Ok(true) => {
+                    let d = dest.display();
+                    v.ui().status.setStringValue(&ns(&tr!("Збережено: {d}", "Сохранено: {d}", "Saved: {d}")));
+                }
+                Ok(false) => {}
+                Err(e) => alert(v.mtm(), &tr!("Не вдалося зберегти", "Не удалось сохранить", "Cannot save"), &e, true),
+            },
+        );
+    }
+}
+
+fn status_text(doc: &Document) -> String {
+    let mut parts = vec![doc.format_name().to_string(), doc.encoding.encoding.name().to_string(), outline::human_size(doc.file_size)];
+    let n = doc.index.root.child_count;
+    if doc.is_multi_root() {
+        parts.push(tr!("записів: {n}", "записей: {n}", "records: {n}"));
+    }
+    if let Some(p) = &doc.packed {
+        parts.push(p.clone());
+    }
+    if !doc.repairs.is_empty() {
+        let r = doc.repairs.len();
+        parts.push(tr!("виправлено помилок: {r}", "исправлено ошибок: {r}", "errors repaired: {r}"));
+    }
+    if let (Some(e), Some(c)) = (&doc.index.error, doc.error_context()) {
+        let (m, l, col) = (&e.message, c.line, c.col);
+        parts.push(tr!("помилка: {m} (рядок {l}, стовпець {col})", "ошибка: {m} (строка {l}, столбец {col})", "error: {m} (line {l}, column {col})"));
+    }
+    parts.join(" · ")
+}
+
+fn error_text(doc: &Document) -> String {
+    match (&doc.index.error, doc.error_context()) {
+        (Some(e), Some(c)) => {
+            let (m, l, col) = (&e.message, c.line, c.col);
+            format!(
+                "{}\n{}\n\n{}",
+                tr!("Помилка у файлі (показано те, що вдалося прочитати):", "Ошибка в файле (показано то, что удалось прочитать):", "Error in the file (showing what could be read):"),
+                tr!("{m} — рядок {l}, стовпець {col}", "{m} — строка {l}, столбец {col}", "{m} — line {l}, column {col}"),
+                c.snippet
+            )
+        }
+        _ => String::new(),
+    }
+}
+
+/// В ZIP несколько файлов: какой открыть?
+fn choose_entry(mtm: MainThreadMarker, list: &[String]) -> Option<String> {
+    let a = NSAlert::new(mtm);
+    a.setMessageText(&ns(&tr!("Який файл відкрити з архіву?", "Какой файл открыть из архива?", "Which file to open from the archive?")));
+    let popup = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(0.0, 0.0, 360.0, 26.0), false);
+    for s in list {
+        popup.addItemWithTitle(&ns(s));
+    }
+    a.setAccessoryView(Some(&popup));
+    a.addButtonWithTitle(&ns(&tr!("Відкрити", "Открыть", "Open")));
+    a.addButtonWithTitle(&ns(&tr!("Скасувати", "Отмена", "Cancel")));
+    let r = a.runModal();
+    // первая кнопка — NSAlertFirstButtonReturn (1000)
+    if r != 1000 {
+        return None;
+    }
+    list.get(popup.indexOfSelectedItem().max(0) as usize).cloned()
+}

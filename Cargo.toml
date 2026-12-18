@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["core", "windows", "android/rust"]
-# Android-мост собирается только через cargo-ndk (-p jview-android).
+members = ["core", "windows", "android/rust", "macos"]
+# Android-мост собирается только через cargo-ndk (-p jview-android),
+# приложение для macOS — скриптом macos/build.sh (-p jview-mac).
 default-members = ["core", "windows"]
 
 # Версия всех частей. В релизе её заменяет метка (v1.2.3 → JVIEW_VERSION=1.2.3).

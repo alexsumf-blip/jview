@@ -1,0 +1,18 @@
+[package]
+name = "jview-mac"
+version.workspace = true
+edition = "2024"
+description = "JView — просмотрщик огромных JSON для macOS"
+
+[[bin]]
+name = "JView"
+path = "src/main.rs"
+
+[dependencies]
+jview-core = { path = "../core" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+dispatch2 = "0.3"
