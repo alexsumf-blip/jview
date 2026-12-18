@@ -22,7 +22,11 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -62,12 +66,12 @@ jobs:
           defaults delete -g AppleInterfaceStyle || true
       - uses: actions/upload-artifact@v4
         with:
-          name: JView-macos-universal
+          name: JView-macos-universal-${{ matrix.os }}
           path: target/macos/*.zip
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-shots
+          name: macos-shots-${{ matrix.os }}
           path: shots/
           retention-days: 3
       # отладка на рабочих ветках: снимки кладутся в ветку, чтобы их было видно в репозитории
@@ -76,7 +80,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          mkdir -p debug && cp shots/* debug/
+          git pull --rebase origin ${{ github.ref_name }} || true
+          mkdir -p debug/${{ matrix.os }} && cp shots/* debug/${{ matrix.os }}/
           git add debug
           git commit -m "Снимки macOS (отладка)" || exit 0
-          git push origin HEAD:${{ github.ref_name }}
+          for i in 1 2 3; do git push origin HEAD:${{ github.ref_name }} && break; git pull --rebase origin ${{ github.ref_name }}; done
