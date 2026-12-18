@@ -198,7 +198,8 @@ struct Ui {
     outline: Retained<NSOutlineView>,
     path: Retained<NSTextField>,
     text: Retained<NSTextView>,
-    vsplit: Retained<NSSplitView>,
+    split: Retained<NSSplitView>,
+    hits_scroll: Retained<NSScrollView>,
     hits: Retained<NSTableView>,
     hits_src: Retained<HitsSource>,
     status: Retained<NSTextField>,
@@ -235,6 +236,13 @@ define_class!(
     unsafe impl NSObjectProtocol for Viewer {}
 
     unsafe impl NSWindowDelegate for Viewer {
+        #[unsafe(method(windowDidResize:))]
+        fn did_resize(&self, _n: &NSNotification) {
+            if self.ivars().ui.get().is_some() {
+                self.layout();
+            }
+        }
+
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _n: &NSNotification) {
             self.cancel_job();
@@ -607,18 +615,17 @@ impl Viewer {
 
         // ---- середина: дерево | значение, снизу результаты поиска ----
         let mid_h = h - top_h - bottom_h;
-        let vsplit = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), rect(0.0, bottom_h, w, mid_h));
-        vsplit.setVertical(false);
-        vsplit.setDividerStyle(NSSplitViewDividerStyle::Thin);
-        vsplit.setAutoresizingMask(M::ViewWidthSizable | M::ViewHeightSizable);
-
-        let hsplit = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), rect(0.0, 0.0, w, mid_h));
+        // Раскладка средней части задаётся явно (layout): вложенные NSSplitView
+        // на macOS 26 схлопывали панели в нулевую высоту.
+        let hsplit = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), rect(0.0, bottom_h, w, mid_h));
+        hsplit.setAutoresizingMask(M::ViewWidthSizable | M::ViewHeightSizable);
         hsplit.setVertical(true);
         hsplit.setDividerStyle(NSSplitViewDividerStyle::Thin);
 
         // дерево
         let tree_w = 460.0;
         let tree_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, tree_w, mid_h));
+        tree_scroll.setAutoresizingMask(M::ViewHeightSizable);
         tree_scroll.setHasVerticalScroller(true);
         tree_scroll.setAutohidesScrollers(true);
         let outline = NSOutlineView::initWithFrame(NSOutlineView::alloc(mtm), rect(0.0, 0.0, tree_w, mid_h));
@@ -641,7 +648,8 @@ impl Viewer {
 
         // значение: путь и описание сверху, текст ниже
         let vw = w - tree_w - 1.0;
-        let right_panel = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, vw, mid_h));
+        let right_panel = NSView::initWithFrame(NSView::alloc(mtm), rect(tree_w + 1.0, 0.0, vw, mid_h));
+        right_panel.setAutoresizingMask(M::ViewWidthSizable | M::ViewHeightSizable);
         let path = label(mtm, "");
         path.setFrame(rect(8.0, mid_h - 44.0, vw - 16.0, 40.0));
         path.setAutoresizingMask(M::ViewWidthSizable | M::ViewMinYMargin);
@@ -660,10 +668,12 @@ impl Viewer {
         text.setTextContainerInset(objc2_foundation::NSSize::new(6.0, 6.0));
         right_panel.addSubview(&text_scroll);
         hsplit.addSubview(&right_panel);
-        vsplit.addSubview(&hsplit);
+        content.addSubview(&hsplit);
 
         // результаты поиска
-        let hits_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, w, 0.0));
+        let hits_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, bottom_h, w, 0.0));
+        hits_scroll.setAutoresizingMask(M::ViewWidthSizable | M::ViewMaxYMargin);
+        hits_scroll.setHidden(true);
         hits_scroll.setHasVerticalScroller(true);
         hits_scroll.setAutohidesScrollers(true);
         let hits = NSTableView::initWithFrame(NSTableView::alloc(mtm), rect(0.0, 0.0, w, 200.0));
@@ -682,8 +692,7 @@ impl Viewer {
             hits.setDelegate(Some(ProtocolObject::from_ref(&*hits_src)));
         }
         hits_scroll.setDocumentView(Some(&hits));
-        vsplit.addSubview(&hits_scroll);
-        content.addSubview(&vsplit);
+        content.addSubview(&hits_scroll);
 
         // ---- строка состояния ----
         let status = label(
@@ -735,7 +744,8 @@ impl Viewer {
             outline,
             path,
             text,
-            vsplit,
+            split: hsplit,
+            hits_scroll,
             hits,
             hits_src,
             status,
@@ -756,8 +766,7 @@ impl Viewer {
         }
         ui.window.makeKeyAndOrderFront(None);
         // делители: дерево слева, результаты поиска скрыты
-        hsplit.setPosition_ofDividerAtIndex(tree_w, 0);
-        ui.vsplit.setPosition_ofDividerAtIndex(ui.vsplit.frame().size.height, 0);
+        self.layout();
     }
 
     // ---------- долгие операции ----------
@@ -965,12 +974,9 @@ impl Viewer {
         if let Some(sv) = ui.outline.enclosingScrollView() {
             out.push_str(&format!(" treeScroll={} hidden={}", f(sv.frame()), sv.isHidden()));
         }
-        out.push_str(&format!(" vsplit={}", f(ui.vsplit.frame())));
-        for (i, v) in ui.vsplit.subviews().iter().enumerate() {
-            out.push_str(&format!(" v{i}={}", f(v.frame())));
-            for (j, w) in v.subviews().iter().enumerate() {
-                out.push_str(&format!(" v{i}.{j}={}", f(w.frame())));
-            }
+        out.push_str(&format!(" split={} hits={}", f(ui.split.frame()), f(ui.hits_scroll.frame())));
+        for (i, v) in ui.split.subviews().iter().enumerate() {
+            out.push_str(&format!(" p{i}={}", f(v.frame())));
         }
         let cols = ui.outline.tableColumns();
         if let Some(c) = cols.iter().next() {
@@ -1059,14 +1065,39 @@ impl Viewer {
 
     // ---------- поиск ----------
 
-    fn set_hits_visible(&self, show: bool) {
+    /// Раскладка средней части: дерево | значение сверху, результаты поиска снизу.
+    /// Размеры задаются явно, панели не могут схлопнуться.
+    fn layout(&self) {
         let ui = self.ui();
+        let Some(content) = ui.window.contentView() else { return };
+        let b = content.bounds().size;
+        let (top_h, bottom_h) = (40.0, 28.0);
+        let mid_h = (b.height - top_h - bottom_h).max(100.0);
+        let show = self.ivars().hits_shown.get();
+        let hits_h = if show { (mid_h * 0.32).round().max(80.0) } else { 0.0 };
+        ui.hits_scroll.setHidden(!show);
+        ui.hits_scroll.setFrame(rect(0.0, bottom_h, b.width, hits_h));
+        let split_h = mid_h - hits_h - if show { 1.0 } else { 0.0 };
+        ui.split.setFrame(rect(0.0, bottom_h + mid_h - split_h, b.width, split_h));
+        // панели внутри: ширина дерева — как была (или по умолчанию), высота — вся
+        let subs = ui.split.subviews();
+        if subs.len() == 2 {
+            let div = ui.split.dividerThickness();
+            let mut tw = subs.objectAtIndex(0).frame().size.width;
+            if !(150.0..=b.width - 150.0).contains(&tw) {
+                tw = (b.width * 0.42).round().clamp(150.0, (b.width - 150.0).max(150.0));
+            }
+            subs.objectAtIndex(0).setFrame(rect(0.0, 0.0, tw, split_h));
+            subs.objectAtIndex(1).setFrame(rect(tw + div, 0.0, (b.width - tw - div).max(0.0), split_h));
+        }
+    }
+
+    fn set_hits_visible(&self, show: bool) {
         if self.ivars().hits_shown.get() == show {
             return;
         }
         self.ivars().hits_shown.set(show);
-        let h = ui.vsplit.frame().size.height;
-        ui.vsplit.setPosition_ofDividerAtIndex(if show { (h * 0.68).round() } else { h }, 0);
+        self.layout();
     }
 
     fn run_search(&self) {
