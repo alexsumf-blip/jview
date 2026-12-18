@@ -49,6 +49,21 @@ pub(crate) fn by_id(id: usize) -> Option<Retained<Viewer>> {
     VIEWERS.with(|v| v.borrow().iter().find(|x| x.ivars().id == id).cloned())
 }
 
+/// Окно просмотра, которое сейчас активно.
+pub fn key_viewer(_mtm: MainThreadMarker) -> Option<Retained<Viewer>> {
+    VIEWERS.with(|v| v.borrow().iter().find(|x| x.ui().window.isKeyWindow()).cloned())
+}
+
+/// Обновить список недавних файлов в пустых окнах.
+pub fn refresh_start_screens() {
+    let list: Vec<Retained<Viewer>> = VIEWERS.with(|v| v.borrow().clone());
+    for v in list {
+        if v.ivars().state.borrow().doc.is_none() && v.ivars().job.borrow().is_none() {
+            v.show_start();
+        }
+    }
+}
+
 /// Пустое (без документа и без работы) окно — сперва активное.
 pub fn find_empty() -> Option<Retained<Viewer>> {
     VIEWERS.with(|v| {
@@ -236,6 +251,8 @@ pub struct ViewerIvars {
     pub(crate) editing: Cell<bool>,
     /// Что сейчас правится в панели значения.
     pub(crate) edit: RefCell<Option<crate::edit::EditSession>>,
+    /// История переходов (назад/вперёд).
+    pub(crate) history: RefCell<jview_core::nav::History>,
 }
 
 define_class!(
@@ -309,6 +326,7 @@ define_class!(
         #[unsafe(method(outlineViewSelectionDidChange:))]
         fn selection_changed(&self, _n: &NSNotification) {
             self.show_selected();
+            self.record_selection();
         }
     }
 
@@ -495,6 +513,33 @@ define_class!(
             self.make_schema();
         }
 
+        #[unsafe(method(toggleBookmark:))]
+        fn toggle_bookmark_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_bookmark();
+        }
+
+        #[unsafe(method(gotoBookmark:))]
+        fn goto_bookmark_action(&self, sender: Option<&AnyObject>) {
+            if let Some(t) = sender.and_then(|s| s.downcast_ref::<objc2_app_kit::NSMenuItem>()) {
+                self.goto_bookmark(t.tag().max(0) as usize);
+            }
+        }
+
+        #[unsafe(method(clearBookmarks:))]
+        fn clear_bookmarks_action(&self, _sender: Option<&AnyObject>) {
+            self.clear_bookmarks();
+        }
+
+        #[unsafe(method(goBack:))]
+        fn go_back_action(&self, _sender: Option<&AnyObject>) {
+            self.go_history(false);
+        }
+
+        #[unsafe(method(goForward:))]
+        fn go_forward_action(&self, _sender: Option<&AnyObject>) {
+            self.go_history(true);
+        }
+
         #[unsafe(method(showStats:))]
         fn show_stats(&self, _sender: Option<&AnyObject>) {
             let Some(doc) = self.doc() else { return };
@@ -557,12 +602,19 @@ impl Viewer {
                 tf
             });
         let iv = it.ivars();
+        let marked = self.doc().is_some_and(|d| crate::nav::is_marked(&d.path.display().to_string(), &iv.node));
+        let font = if marked {
+            // SAFETY: NSFontWeightBold — константа AppKit.
+            objc2_app_kit::NSFont::monospacedSystemFontOfSize_weight(12.0, unsafe { objc2_app_kit::NSFontWeightBold })
+        } else {
+            mono(12.0)
+        };
         let s = NSMutableAttributedString::from_nsstring(&ns(&iv.label));
         let total = s.length();
         let prefix = iv.prefix.min(total);
         // SAFETY: атрибуты шрифта (NSFont) и цвета (NSColor), диапазоны внутри строки.
         unsafe {
-            s.addAttribute_value_range(NSFontAttributeName, &mono(12.0), NSRange::new(0, total));
+            s.addAttribute_value_range(NSFontAttributeName, &font, NSRange::new(0, total));
             s.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::labelColor(), NSRange::new(0, prefix));
             s.addAttribute_value_range(NSForegroundColorAttributeName, &kind_color(iv.kind), NSRange::new(prefix, total - prefix));
         }
@@ -612,11 +664,13 @@ impl Viewer {
             replace_shown: Cell::new(false),
             editing: Cell::new(false),
             edit: RefCell::new(None),
+            history: RefCell::new(jview_core::nav::History::new()),
         });
         // SAFETY: init у NSObject.
         let this: Retained<Viewer> = unsafe { msg_send![super(this), init] };
         this.build(mtm);
         VIEWERS.with(|v| v.borrow_mut().push(this.clone()));
+        this.show_start();
         this
     }
 
@@ -1012,6 +1066,12 @@ impl Viewer {
         let main_root = outline::main_root(&doc.view(), &top);
         let single = top.len() == 1;
         let roots = make_items(mtm, &doc, top);
+        let fresh = self.ivars().state.borrow().path.as_deref() != Some(path.as_path());
+        if fresh {
+            self.ivars().history.borrow_mut().clear();
+        }
+        crate::nav::remember_recent(mtm, &path);
+        let removed = crate::nav::validate_marks(&doc.path.display().to_string(), doc.file_size, &doc.view());
         {
             let mut st = self.ivars().state.borrow_mut();
             st.doc = Some(doc.clone());
@@ -1031,6 +1091,13 @@ impl Viewer {
             unsafe { ui.outline.expandItem(Some(i)) };
         }
         ui.status.setStringValue(&ns(&status_text(&doc)));
+        if removed > 0 {
+            self.set_status(&tr!(
+                "Файл змінився: прибрано закладок, що зʼїхали: {removed}",
+                "Файл изменился: убрано съехавших закладок: {removed}",
+                "The file changed: {removed} stale bookmarks removed"
+            ));
+        }
         let restore = self.ivars().state.borrow_mut().restore.take();
         if let Some(off) = restore {
             self.reveal(off);
@@ -1315,6 +1382,11 @@ impl Viewer {
         }
         let file = ui.hits_src.ivars().files.borrow().get(row as usize).cloned();
         if let Some(path) = file {
+            if !path.exists() {
+                crate::nav::forget_recent(self.mtm(), &path);
+                self.set_status(&tr!("Файл не знайдено, прибрано зі списку", "Файл не найден, убран из списка", "File not found, removed from the list"));
+                return;
+            }
             // недавний файл: открыть в этом окне
             if self.doc().is_none() {
                 self.load(path, String::new(), String::new());

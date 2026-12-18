@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSWorkspace,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSMenu, NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL};
 use std::path::PathBuf;
@@ -68,7 +68,34 @@ define_class!(
         }
     }
 
+    unsafe impl NSMenuDelegate for AppDelegate {
+        /// Меню «Закладки» заполняется перед показом — для активного окна.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, m: &NSMenu) {
+            crate::nav::fill_marks_menu(self.mtm(), m);
+        }
+    }
+
     impl AppDelegate {
+        /// Файл → Недавние файлы → …
+        #[unsafe(method(openRecent:))]
+        fn open_recent(&self, sender: Option<&AnyObject>) {
+            let mtm = self.mtm();
+            let tag = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()).map_or(-1, |m| m.tag());
+            let Some(p) = (tag >= 0).then(|| crate::nav::recent_at(tag as usize)).flatten() else { return };
+            if p.exists() {
+                open_path(mtm, p);
+            } else {
+                crate::nav::forget_recent(mtm, &p);
+                crate::ui::alert(mtm, &tr!("Файл не знайдено", "Файл не найден", "File not found"), &p.display().to_string(), true);
+            }
+        }
+
+        #[unsafe(method(clearRecent:))]
+        fn clear_recent(&self, _sender: Option<&AnyObject>) {
+            crate::nav::clear_recent(self.mtm());
+        }
+
         /// Файл → Открыть… (⌘O)
         #[unsafe(method(openDocument:))]
         fn open_document(&self, _sender: Option<&AnyObject>) {
@@ -203,7 +230,7 @@ pub fn choose_files(mtm: MainThreadMarker) -> Vec<PathBuf> {
     panel.URLs().iter().filter_map(|u| u.path().map(|p| PathBuf::from(p.to_string()))).collect()
 }
 
-fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
+fn build_menu(mtm: MainThreadMarker, app: &NSApplication, delegate: &AppDelegate) {
     let bar = menu(mtm, "");
 
     // ---- JView ----
@@ -231,6 +258,9 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     m.addItem(&item(mtm, &tr!("Нове вікно", "Новое окно", "New Window"), Some(sel!(newWindow:)), "n"));
     m.addItem(&item(mtm, &tr!("Відкрити…", "Открыть…", "Open…"), Some(sel!(openDocument:)), "o"));
     m.addItem(&item(mtm, &tr!("Відкрити за адресою (URL)…", "Открыть по адресу (URL)…", "Open URL…"), Some(sel!(openLocation:)), "O"));
+    let it = item(mtm, &tr!("Нещодавні файли", "Недавние файлы", "Open Recent"), None, "");
+    it.setSubmenu(Some(&crate::nav::recent_menu(mtm)));
+    m.addItem(&it);
     m.addItem(&item(mtm, &tr!("Відкрити текст із буфера обміну", "Открыть текст из буфера обмена", "Open Text from Clipboard"), Some(sel!(pasteFromClipboard:)), ""));
     let enc = menu(mtm, "");
     enc.addItem(&tagged(mtm, &tr!("Автоматично", "Автоматически", "Automatic"), sel!(reopenWithEncoding:), "", -1));
@@ -299,6 +329,13 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     m.addItem(&item(mtm, &tr!("Статистика файлу…", "Статистика файла…", "File Statistics…"), Some(sel!(showStats:)), "i"));
     submenu(mtm, &bar, &view_title, &m);
 
+    // ---- Закладки ----
+    let marks_title = tr!("Закладки", "Закладки", "Bookmarks");
+    let m = menu(mtm, &marks_title);
+    crate::nav::fill_marks_menu(mtm, &m);
+    m.setDelegate(Some(ProtocolObject::from_ref(delegate)));
+    submenu(mtm, &bar, &marks_title, &m);
+
     // ---- Окно ----
     let win_title = tr!("Вікно", "Окно", "Window");
     let m = menu(mtm, &win_title);
@@ -331,6 +368,6 @@ pub fn run() {
     let app = NSApplication::sharedApplication(mtm);
     let delegate = AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    build_menu(mtm, &app);
+    build_menu(mtm, &app, &delegate);
     app.run();
 }
