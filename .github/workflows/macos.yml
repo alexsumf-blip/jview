@@ -1,0 +1,76 @@
+name: macOS
+
+# Universal-сборка JView.app (Apple Silicon + Intel) и проверка запуска:
+# приложение открывает тестовые JSON и XML, снимок окна — в артефакте.
+on:
+  push:
+    paths:
+      - 'macos/**'
+      - 'core/src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/macos.yml'
+  pull_request:
+    paths:
+      - 'macos/**'
+      - 'core/src/**'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Сборка JView.app (universal)
+        run: NO_DMG=1 ./macos/build.sh
+      - name: Тестовые файлы
+        run: |
+          cargo build --release -p jview-core
+          ./target/release/jview-cli gen sample.json 5 records
+          ./target/release/jview-cli gen sample.xml 5 xml
+      - name: Запуск и снимки окна
+        run: |
+          mkdir -p shots
+          APP="$PWD/target/macos/JView.app"
+          shot() { # имя, файл
+            sleep 8
+            screencapture -x "shots/$1.png" || true
+            pkill -x JView || true
+            sleep 1
+            echo "---- $1"; cat "shots/$1.log" || true
+            while IFS= read -r l; do echo "::notice title=$1::$l"; done < "shots/$1.log"
+          }
+          # 1) путь в командной строке, светлая тема
+          JVIEW_DEBUG=1 "$APP/Contents/MacOS/JView" "$PWD/sample.json" > shots/arg-json.log 2>&1 &
+          shot arg-json
+          # 2) как из Finder (open), тёмная тема
+          defaults write -g AppleInterfaceStyle Dark
+          open --env JVIEW_DEBUG=1 --stderr "$PWD/shots/finder-xml-dark.log" -a "$APP" "$PWD/sample.xml"
+          shot finder-xml-dark
+          # 3) приложение уже запущено, файл приходит потом (как «Открыть с помощью»)
+          open --env JVIEW_DEBUG=1 --stderr "$PWD/shots/running-json-dark.log" -a "$APP"
+          sleep 5
+          open -a "$APP" "$PWD/sample.json"
+          shot running-json-dark
+          defaults delete -g AppleInterfaceStyle || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JView-macos-universal-${{ matrix.os }}
+          path: target/macos/*.zip
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-shots-${{ matrix.os }}
+          path: shots/
+          retention-days: 3
