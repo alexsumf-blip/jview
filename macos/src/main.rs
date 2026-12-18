@@ -9,6 +9,8 @@ mod app;
 #[cfg(target_os = "macos")]
 mod edit;
 #[cfg(target_os = "macos")]
+mod extra;
+#[cfg(target_os = "macos")]
 mod nav;
 #[cfg(target_os = "macos")]
 mod table;

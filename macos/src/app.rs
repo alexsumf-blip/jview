@@ -35,6 +35,8 @@ define_class!(
                     open_path(mtm, p);
                 }
             }
+            crate::extra::start_watcher();
+            crate::extra::check_updates_at_startup();
             // если Finder ничего не передал — пустое окно (файл можно перетащить)
             on_main(|mtm| {
                 if viewer::count() == 0 {
@@ -89,6 +91,45 @@ define_class!(
                 crate::nav::forget_recent(mtm, &p);
                 crate::ui::alert(mtm, &tr!("Файл не знайдено", "Файл не найден", "File not found"), &p.display().to_string(), true);
             }
+        }
+
+        #[unsafe(method(toggleWrap:))]
+        fn toggle_wrap(&self, _sender: Option<&AnyObject>) {
+            crate::extra::toggle_wrap();
+        }
+
+        #[unsafe(method(toggleAutoUpdates:))]
+        fn toggle_auto_updates(&self, _sender: Option<&AnyObject>) {
+            crate::extra::toggle_auto_updates();
+        }
+
+        #[unsafe(method(showHelp:))]
+        fn show_help(&self, _sender: Option<&AnyObject>) {
+            crate::extra::show_help(self.mtm());
+        }
+
+        #[unsafe(method(checkUpdates:))]
+        fn check_updates(&self, _sender: Option<&AnyObject>) {
+            crate::extra::check_updates(true);
+        }
+
+        #[unsafe(method(makeDefaultApp:))]
+        fn make_default_app(&self, _sender: Option<&AnyObject>) {
+            crate::extra::make_default(self.mtm());
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            let st = crate::extra::settings();
+            let on = match item.action() {
+                Some(a) if a == sel!(toggleWrap:) => Some(st.wrap),
+                Some(a) if a == sel!(toggleAutoUpdates:) => Some(st.check_updates),
+                _ => None,
+            };
+            if let Some(on) = on {
+                item.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            }
+            true
         }
 
         #[unsafe(method(clearRecent:))]
@@ -237,6 +278,10 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication, delegate: &AppDelegate
     let m = menu(mtm, "JView");
     m.addItem(&item(mtm, &tr!("Про JView", "О программе JView", "About JView"), Some(sel!(orderFrontStandardAboutPanel:)), ""));
     m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Зробити програмою за замовчуванням…", "Сделать программой по умолчанию…", "Make Default App…"), Some(sel!(makeDefaultApp:)), ""));
+    m.addItem(&item(mtm, &tr!("Перевірити оновлення…", "Проверить обновления…", "Check for Updates…"), Some(sel!(checkUpdates:)), ""));
+    m.addItem(&item(mtm, &tr!("Перевіряти оновлення під час запуску", "Проверять обновления при запуске", "Check for Updates at Startup"), Some(sel!(toggleAutoUpdates:)), ""));
+    m.addItem(&NSMenuItem::separatorItem(mtm));
     let services = menu(mtm, "Services");
     let it = item(mtm, &tr!("Служби", "Службы", "Services"), None, "");
     it.setSubmenu(Some(&services));
@@ -324,6 +369,9 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication, delegate: &AppDelegate
     it.setSubmenu(Some(&lv));
     m.addItem(&it);
     m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Перенесення рядків у значенні", "Перенос строк в значении", "Wrap Lines in Value"), Some(sel!(toggleWrap:)), ""));
+    m.addItem(&item(mtm, &tr!("Стежити за файлом (як tail -f)", "Следить за файлом (как tail -f)", "Follow File Changes (like tail -f)"), Some(sel!(toggleWatch:)), "l"));
+    m.addItem(&NSMenuItem::separatorItem(mtm));
     m.addItem(&item(mtm, &tr!("Таблиця", "Таблица", "Table"), Some(sel!(showTable:)), "t"));
     m.addItem(&item(mtm, &tr!("Перейти до помилки", "Перейти к ошибке", "Go to Error"), Some(sel!(gotoError:)), "j"));
     m.addItem(&item(mtm, &tr!("Статистика файлу…", "Статистика файла…", "File Statistics…"), Some(sel!(showStats:)), "i"));
@@ -349,6 +397,7 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication, delegate: &AppDelegate
     // ---- Справка ----
     let help_title = tr!("Довідка", "Справка", "Help");
     let m = menu(mtm, &help_title);
+    m.addItem(&item(mtm, &tr!("Довідка JView: функції та клавіші", "Справка JView: функции и клавиши", "JView Help: Features and Keys"), Some(sel!(showHelp:)), "?"));
     m.addItem(&item(mtm, &tr!("Сайт JView", "Сайт JView", "JView Website"), Some(sel!(openWebsite:)), ""));
     submenu(mtm, &bar, &help_title, &m);
     app.setHelpMenu(Some(&m));

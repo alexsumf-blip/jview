@@ -23,11 +23,11 @@ thread_local! {
     static MARKS: RefCell<Bookmarks> = RefCell::new(load_marks());
 }
 
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support").join("JView"))
 }
 
-fn write_data(name: &str, text: &str) {
+pub(crate) fn write_data(name: &str, text: &str) {
     if let Some(d) = data_dir() {
         let _ = std::fs::create_dir_all(&d);
         let _ = std::fs::write(d.join(name), text);

@@ -49,6 +49,11 @@ pub(crate) fn by_id(id: usize) -> Option<Retained<Viewer>> {
     VIEWERS.with(|v| v.borrow().iter().find(|x| x.ivars().id == id).cloned())
 }
 
+/// Все окна просмотра.
+pub fn all() -> Vec<Retained<Viewer>> {
+    VIEWERS.with(|v| v.borrow().clone())
+}
+
 /// Окно просмотра, которое сейчас активно.
 pub fn key_viewer(_mtm: MainThreadMarker) -> Option<Retained<Viewer>> {
     VIEWERS.with(|v| v.borrow().iter().find(|x| x.ui().window.isKeyWindow()).cloned())
@@ -253,6 +258,12 @@ pub struct ViewerIvars {
     pub(crate) edit: RefCell<Option<crate::edit::EditSession>>,
     /// История переходов (назад/вперёд).
     pub(crate) history: RefCell<jview_core::nav::History>,
+    /// Следить за файлом (как tail -f).
+    pub(crate) watch: Cell<bool>,
+    /// О том, что файл изменился, уже сказано.
+    pub(crate) change_noted: Cell<bool>,
+    /// После открытия перейти к концу (файл дописан при слежении).
+    pub(crate) follow_end: Cell<bool>,
 }
 
 define_class!(
@@ -530,6 +541,25 @@ define_class!(
             self.clear_bookmarks();
         }
 
+        #[unsafe(method(toggleWatch:))]
+        fn toggle_watch_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_watch();
+        }
+
+        /// Галочки у переключателей этого окна.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &objc2_app_kit::NSMenuItem) -> bool {
+            let on = match item.action() {
+                Some(a) if a == objc2::sel!(toggleWatch:) => Some(self.ivars().watch.get()),
+                Some(a) if a == objc2::sel!(toggleEditing:) => Some(self.ivars().editing.get()),
+                _ => None,
+            };
+            if let Some(on) = on {
+                item.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            }
+            true
+        }
+
         #[unsafe(method(goBack:))]
         fn go_back_action(&self, _sender: Option<&AnyObject>) {
             self.go_history(false);
@@ -665,11 +695,15 @@ impl Viewer {
             editing: Cell::new(false),
             edit: RefCell::new(None),
             history: RefCell::new(jview_core::nav::History::new()),
+            watch: Cell::new(false),
+            change_noted: Cell::new(false),
+            follow_end: Cell::new(false),
         });
         // SAFETY: init у NSObject.
         let this: Retained<Viewer> = unsafe { msg_send![super(this), init] };
         this.build(mtm);
         VIEWERS.with(|v| v.borrow_mut().push(this.clone()));
+        this.apply_wrap(crate::extra::settings().wrap);
         this.show_start();
         this
     }
@@ -1098,8 +1132,11 @@ impl Viewer {
                 "The file changed: {removed} stale bookmarks removed"
             ));
         }
+        self.ivars().change_noted.set(false);
         let restore = self.ivars().state.borrow_mut().restore.take();
-        if let Some(off) = restore {
+        if self.ivars().follow_end.replace(false) {
+            self.show_end();
+        } else if let Some(off) = restore {
             self.reveal(off);
         } else if let Some(first) = roots.first() {
             // SAFETY: элемент — TreeItem из этого же дерева.

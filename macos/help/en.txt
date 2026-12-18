@@ -1,0 +1,76 @@
+JView — help
+
+JView shows JSON, NDJSON (JSON Lines) and XML files, as well as YAML, TOML, JSON5/JSONC, CSV/TSV and web pages (HTML) of any size, up to several gigabytes. The file is not loaded into memory as a whole: it opens in seconds and takes almost no memory.
+
+OPENING FILES
+⌘O — open a file. You can also drop files on the window or on the Dock icon, use "Open With → JView" in Finder, or pass a path in Terminal: open -a JView file.json.
+⌘N — new window, ⌘W — close the window.
+An empty window lists recent files at the bottom: click to open. File → Open Recent does the same.
+⌘R — reload the file (the selected node is kept). If the file changes on disk, the status bar says so.
+File → Reopen with Encoding — reopen in another encoding (detected automatically by default).
+.gz and .zip archives open like normal files; if a ZIP holds several files, JView asks which one to open.
+⇧⌘O — open a URL: the file is downloaded to a temporary folder and opened. A URL in the clipboard is filled in for you.
+⌘V in the tree — paste from the clipboard: a URL is downloaded, text (JSON, XML, YAML…) opens as a document.
+
+OTHER FORMATS
+YAML, TOML, JSON5/JSONC and CSV/TSV are converted to JSON and shown as a normal tree: search, table and schema validation all work. The file itself is not changed.
+A web page is shown by its data: JSON-LD, Microdata, RDFa, Open Graph, meta tags and JSON inside scripts.
+File → Save As → YAML or XML/JSON — save in another format.
+
+ERRORS IN THE FILE
+If JSON is broken, JView tries to repair it (commas, brackets, quotes, comments, NaN…) and shows the repaired copy; the file itself is not changed.
+If it can't be repaired, the data is shown up to the error. ⌘J — go to the error.
+
+TREE AND VALUE
+The tree is on the left, the whole selected value on the right. Drag the divider to resize.
+Large arrays are shown in ranges of 1000: [0 … 999], [1000 … 1999] …
+⌘C — copy the value, ⇧⌘C — copy the path ($.users[5].name or /catalog/book[3]/@id).
+View → Wrap Lines in Value.
+⌘0 — collapse all, ⌘1 … ⌘9 — expand to level N, ⌥⌘E — expand everything inside the selected node.
+
+SEARCH AND QUERIES
+⌘F — go to the search field, Enter — search. Options "Case", "Word", "Regex" and "Everywhere / Keys / Values / Query". Cancel with the button next to the progress bar.
+Results appear at the bottom; click one to reveal it in the tree.
+JSONPath / XPath query: $.users[?(@.age > 30)].name, $..id, $[5] (NDJSON line), //book[@id='5']/title, //item[price > 10].
+⌥⌘F — replace: a "Replace with" field appears under the search field. The same options apply (with Regex, $1 and ${name} work). JView then asks whether to write to this file or save a new one.
+
+BOOKMARKS AND HISTORY
+⌘D — add or remove a bookmark on a node (the node turns bold). The Bookmarks menu lists the file's bookmarks; click to jump. Bookmarks are kept between launches.
+⌘[ / ⌘] — back and forward through visited nodes.
+
+TABLE, STATISTICS, SAVING
+⌘T — table: an array of similar objects, NDJSON lines or repeated XML elements. Selecting a row shows it in the tree; "Export to CSV…" saves the table (";" separator for Excel).
+⌘I — file statistics.
+⌘S — save pretty-printed; File → Save As — minified, as in file, YAML, XML/JSON.
+⇧⌘S — save only the selected node.
+
+COMPARE AND SCHEMAS
+⇧⌘D — compare with another file. Differences are listed at the bottom: "+" only in the second file, "−" only in the first, "≠" value changed.
+⇧⌘V — validate against a schema: JSON Schema for JSON/NDJSON, XSD for XML. Errors are listed at the bottom; click to go to the node.
+File → Create Schema from File… — JSON Schema or XSD from the file's data.
+
+FOLLOWING A FILE
+⌘L — follow the file (like tail -f): when data is appended, JView reopens the file and goes to the last item; when the file is rewritten, the selection is kept.
+
+EDITING
+By default JView only shows the file. ⌘E — turn editing mode on or off.
+Edit the value in the right pane. ⌘↩ — write it to the file, Edit → Revert Value — discard the input.
+JSON strings are typed without quotes; everything else (numbers, true, null, objects, arrays) as JSON, checked before writing.
+⌥⌘R — rename a key, attribute or XML element. ⌘⌫ — delete the node (with confirmation). ⌥⌘Z — undo the last edit (up to 100 steps).
+The file is written to a temporary file next to it and only then replaces it. Archives, non-UTF-8 files and broken files can't be edited.
+
+SETTINGS
+Language and theme follow the system.
+JView → Make Default App… — open JSON, XML and YAML in JView on double-click in Finder.
+JView → Check for Updates… By default JView checks once a day at startup (JView → Check for Updates at Startup). To update the Mac app: git pull and ./macos/build.sh.
+Recent files, bookmarks and settings are stored in ~/Library/Application Support/JView.
+
+KEYS
+⌘O open · ⇧⌘O URL · ⌘N new window · ⌘W close · ⌘R reload · ⌘L follow
+⌘S save · ⇧⌘S save node · ⌘F search · ⌥⌘F replace
+⌘C copy · ⇧⌘C copy path · ⌘V paste from clipboard
+⌘0 collapse all · ⌘1…⌘9 to level · ⌥⌘E expand inside · ⌘J to error
+⌘D bookmark · ⌘[ / ⌘] back / forward · ⌘T table · ⌘I statistics
+⇧⌘D compare · ⇧⌘V validate
+⌘E editing · ⌘↩ write · ⌥⌘R rename · ⌘⌫ delete · ⌥⌘Z undo edit
+⌘? this help
