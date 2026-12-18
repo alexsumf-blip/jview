@@ -45,7 +45,7 @@ pub fn count() -> usize {
     VIEWERS.with(|v| v.borrow().len())
 }
 
-fn by_id(id: usize) -> Option<Retained<Viewer>> {
+pub(crate) fn by_id(id: usize) -> Option<Retained<Viewer>> {
     VIEWERS.with(|v| v.borrow().iter().find(|x| x.ivars().id == id).cloned())
 }
 
@@ -136,6 +136,8 @@ pub struct HitsIvars {
     owner: usize,
     /// (путь, значение, смещение)
     rows: RefCell<Vec<(Retained<NSString>, Retained<NSString>, u64)>>,
+    /// Недавние файлы (стартовый экран): щелчок открывает файл.
+    files: RefCell<Vec<PathBuf>>,
 }
 
 define_class!(
@@ -180,7 +182,7 @@ impl HitsSource {
     }
 
     fn new(mtm: MainThreadMarker, owner: usize) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(HitsIvars { owner, rows: RefCell::new(Vec::new()) });
+        let this = Self::alloc(mtm).set_ivars(HitsIvars { owner, rows: RefCell::new(Vec::new()), files: RefCell::new(Vec::new()) });
         // SAFETY: init у NSObject.
         unsafe { msg_send![super(this), init] }
     }
@@ -471,6 +473,26 @@ define_class!(
         fn expand_level_action(&self, sender: Option<&AnyObject>) {
             let n = sender.and_then(|s| s.downcast_ref::<objc2_app_kit::NSMenuItem>()).map_or(1, |m| m.tag());
             self.expand_to_level(n.max(0) as usize);
+        }
+
+        #[unsafe(method(showTable:))]
+        fn show_table_action(&self, _sender: Option<&AnyObject>) {
+            self.show_table();
+        }
+
+        #[unsafe(method(compareWith:))]
+        fn compare_action(&self, _sender: Option<&AnyObject>) {
+            self.compare_with();
+        }
+
+        #[unsafe(method(validateSchema:))]
+        fn validate_action(&self, _sender: Option<&AnyObject>) {
+            self.validate_schema();
+        }
+
+        #[unsafe(method(makeSchema:))]
+        fn make_schema_action(&self, _sender: Option<&AnyObject>) {
+            self.make_schema();
         }
 
         #[unsafe(method(showStats:))]
@@ -999,6 +1021,7 @@ impl Viewer {
             st.roots = roots.clone();
         }
         ui.hits_src.ivars().rows.borrow_mut().clear();
+        ui.hits_src.ivars().files.borrow_mut().clear();
         ui.hits.reloadData();
         self.set_hits_visible(false);
         ui.outline.reloadData();
@@ -1247,8 +1270,7 @@ impl Viewer {
     fn search_done(&self, r: Result<SearchEnd, String>, rows: Vec<(String, String, u64)>) {
         let ui = self.ui();
         let n = rows.len();
-        *ui.hits_src.ivars().rows.borrow_mut() = rows.into_iter().map(|(p, v, o)| (ns(&p), ns(&v), o)).collect();
-        ui.hits.reloadData();
+        self.show_results(&tr!("Шлях", "Путь", "Path"), &tr!("Значення", "Значение", "Value"), rows, Vec::new());
         let note = match &r {
             Err(e) => {
                 alert(self.mtm(), &tr!("Помилка пошуку", "Ошибка поиска", "Search error"), e, true);
@@ -1260,7 +1282,6 @@ impl Viewer {
         };
         let doc_status = self.doc().map(|d| status_text(&d)).unwrap_or_default();
         ui.status.setStringValue(&ns(&format!("{}{note} · {doc_status}", tr!("Знайдено: {n}", "Найдено: {n}", "Found: {n}"))));
-        self.set_hits_visible(true);
         if n > 0 {
             let set = objc2_foundation::NSIndexSet::indexSetWithIndex(0);
             ui.hits.selectRowIndexes_byExtendingSelection(&set, false);
@@ -1269,10 +1290,37 @@ impl Viewer {
         }
     }
 
+    /// Показать список снизу: результаты поиска, отличия, проблемы схемы или
+    /// недавние файлы (`files` не пуст — щелчок открывает файл, иначе переходит к смещению).
+    pub(crate) fn show_results(&self, col_a: &str, col_b: &str, rows: Vec<(String, String, u64)>, files: Vec<PathBuf>) {
+        let ui = self.ui();
+        let cols = ui.hits.tableColumns();
+        for (i, t) in [col_a, col_b].iter().enumerate() {
+            if let Some(c) = cols.iter().nth(i) {
+                c.setTitle(&ns(t));
+            }
+        }
+        *ui.hits_src.ivars().rows.borrow_mut() = rows.into_iter().map(|(p, v, o)| (ns(&p), ns(&v), o)).collect();
+        *ui.hits_src.ivars().files.borrow_mut() = files;
+        ui.hits.reloadData();
+        ui.hits.headerView().map(|h| h.setNeedsDisplay(true));
+        self.set_hits_visible(true);
+    }
+
     pub fn hit_selected(&self) {
         let ui = self.ui();
         let row = ui.hits.selectedRow();
         if row < 0 {
+            return;
+        }
+        let file = ui.hits_src.ivars().files.borrow().get(row as usize).cloned();
+        if let Some(path) = file {
+            // недавний файл: открыть в этом окне
+            if self.doc().is_none() {
+                self.load(path, String::new(), String::new());
+            } else {
+                crate::app::open_path(self.mtm(), path);
+            }
             return;
         }
         let off = ui.hits_src.ivars().rows.borrow().get(row as usize).map(|r| r.2);

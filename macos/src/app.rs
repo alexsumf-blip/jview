@@ -255,6 +255,10 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     m.addItem(&it);
     m.addItem(&item(mtm, &tr!("Зберегти вибраний вузол…", "Сохранить выбранный узел…", "Save Selected Node…"), Some(sel!(saveNode:)), "S"));
     m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Порівняти з іншим файлом…", "Сравнить с другим файлом…", "Compare with Another File…"), Some(sel!(compareWith:)), "D"));
+    m.addItem(&item(mtm, &tr!("Перевірити за схемою…", "Проверить по схеме…", "Validate Against Schema…"), Some(sel!(validateSchema:)), "V"));
+    m.addItem(&item(mtm, &tr!("Створити схему за файлом…", "Создать схему по файлу…", "Create Schema from File…"), Some(sel!(makeSchema:)), ""));
+    m.addItem(&NSMenuItem::separatorItem(mtm));
     m.addItem(&item(mtm, &tr!("Закрити", "Закрыть", "Close"), Some(sel!(performClose:)), "w"));
     submenu(mtm, &bar, &file_title, &m);
 
@@ -290,6 +294,7 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     it.setSubmenu(Some(&lv));
     m.addItem(&it);
     m.addItem(&NSMenuItem::separatorItem(mtm));
+    m.addItem(&item(mtm, &tr!("Таблиця", "Таблица", "Table"), Some(sel!(showTable:)), "t"));
     m.addItem(&item(mtm, &tr!("Перейти до помилки", "Перейти к ошибке", "Go to Error"), Some(sel!(gotoError:)), "j"));
     m.addItem(&item(mtm, &tr!("Статистика файлу…", "Статистика файла…", "File Statistics…"), Some(sel!(showStats:)), "i"));
     submenu(mtm, &bar, &view_title, &m);
